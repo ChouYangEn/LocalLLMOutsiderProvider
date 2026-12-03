@@ -1,15 +1,18 @@
-"""Configuration: one YAML file (default ``config.yaml``) holds the server settings,
-the LLM backends and the accounts with their quotas.
+"""Configuration: one YAML file (default ``config.yaml``).
 
-The file is re-read automatically when its mtime changes (see :class:`ConfigHolder`),
-so editing an account's quota or adding an account needs no restart.
+v0.4 ("single admin" MVP): one admin (the machine owner) manages everything. The file
+holds the admin password hash, the LLM backend(s), the single model, the queue, the
+ports, the tunnel and the key tiers. API keys and their per-key settings live in the
+database (managed from the admin page / ``llmop keys``).
 
+The file is re-read automatically when its mtime changes (see :class:`ConfigHolder`).
 Secrets may be written as ``env:NAME`` to read them from an environment variable.
 
-v0.2 sections (all optional, every value has a default; see ``config.example.yaml``):
-``roles``, ``model``, ``usage``, ``tiers``, ``queue``, ``listeners``, ``tunnels``,
-``local_account`` and ``accounts.*.tier`` (plus per-account tier overrides).
-The rules behind the numbers are in ``docs/plan/TIERS_AND_USAGE_RULES.md``.
+Keys of older versions (``accounts``, ``tiers`` with vip3/.../guest, ``usage``,
+``default_quota``, ``local_account``, ``tunnels``) are still accepted so an old
+``config.yaml`` keeps loading: they are ignored (a warning lists them in
+``Config.warnings``), except that the password of the first admin account becomes
+the admin password and ``tunnels.api`` becomes ``tunnel``.
 """
 
 from __future__ import annotations
@@ -17,7 +20,7 @@ from __future__ import annotations
 import os
 import re
 import threading
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
 
@@ -31,14 +34,11 @@ DEFAULT_URLS = {
     "llamacpp": "http://127.0.0.1:8080",
     "openai": "http://127.0.0.1:8000",
 }
-ROLES = ("user", "admin")
 NODE_ROLES = ("gateway", "worker", "client")
-TIER_NAMES = ("vip3", "vip2", "vip1", "normal", "guest")
-ACCOUNT_TIERS = ("vip3", "vip2", "vip1", "normal")  # GUEST is a key without an account
-LOW_MODES = ("wait", "block")
-ON_BUCKET_EMPTY = ("as_normal", "low")
-WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
-LISTENER_NAMES = ("local", "public_ui", "public_api")
+LISTENER_NAMES = ("local", "public")
+LEGACY_KEYS = ("accounts", "default_quota", "usage", "local_account", "tunnels")
+ADMIN_USER = "admin"
+PLACEHOLDER_PREFIX = "REPLACE_ME"
 
 
 class ConfigError(ValueError):
@@ -52,55 +52,6 @@ def resolve_secret(value: str | None) -> str:
     if value.startswith("env:"):
         return os.environ.get(value[4:], "")
     return value
-
-
-@dataclass
-class Quota:
-    """Per-account limits. ``0`` (or ``None``) means unlimited."""
-
-    tokens_per_day: int = 0
-    tokens_per_month: int = 0
-    requests_per_minute: int = 0
-    requests_per_day: int = 0
-    # None = not written in the config: v0.1 (no usage tables) uses 2, v0.2 with
-    # usage tables uses none (the scheduler limits concurrency per tier; R-04).
-    max_concurrent: int | None = None
-    max_tokens_per_request: int = 0
-
-    @classmethod
-    def from_dict(cls, data: dict | None, base: "Quota | None" = None) -> "Quota":
-        merged = dict(vars(base)) if base else {}
-        for key, val in (data or {}).items():
-            if key not in cls.__dataclass_fields__:
-                raise ConfigError(f"unknown quota key: {key!r}")
-            try:
-                merged[key] = int(val or 0)
-            except (TypeError, ValueError):
-                raise ConfigError(f"quota {key} must be a number, got {val!r}") from None
-        return cls(**merged)
-
-
-@dataclass
-class Account:
-    username: str
-    password_hash: str
-    role: str = "user"
-    display_name: str = ""
-    disabled: bool = False
-    models: list[str] = field(default_factory=lambda: ["*"])
-    max_api_keys: int = 1
-    quota: Quota = field(default_factory=Quota)
-    tier: str = "normal"
-    # The account's effective tier limits: ``tiers[tier]`` with any per-account
-    # override (e.g. ``bucket: 300000``) applied. Filled in by parse_config.
-    limits: "TierSettings | None" = None
-
-    @property
-    def is_admin(self) -> bool:
-        return self.role == "admin"
-
-    def may_use_model(self, model_id: str) -> bool:
-        return model_allowed(model_id, self.models)
 
 
 def model_allowed(model_id: str, patterns: list[str]) -> bool:
@@ -144,125 +95,128 @@ class Backend:
 @dataclass
 class ServerSettings:
     host: str = "127.0.0.1"
-    port: int = 8780
+    port: int = 8780  # legacy (v0.1 single listener); unused
     data_dir: str = "./data"
-    # Fixed public URL (e.g. a named tunnel). Empty = use the quick-tunnel URL if any.
-    public_url: str = ""
+    public_url: str = ""  # legacy; the tunnel's fixed URL is tunnel.public_url
     session_minutes: int = 720
-    # Trust X-Forwarded-For / CF-Connecting-IP only when the TCP peer is loopback
-    # (cloudflared or a reverse proxy on the same machine / compose network).
+    # Trust X-Forwarded-For / CF-Connecting-IP only when the TCP peer is one of these.
     trusted_proxies: list[str] = field(default_factory=lambda: ["127.0.0.1", "::1"])
-    # Allow API keys / login on plain http (True for local testing; behind a tunnel
-    # the public side is https anyway).
     cookie_secure: str = "auto"  # auto | always | never
     title: str = "Local LLM Outsider Provider"
-    # Seconds between ": keepalive" SSE comments while waiting for the first token.
     sse_keepalive: float = 15.0
-    # Log every request (without bodies) to the console.
     access_log: bool = True
-    # Let the public API link stream (``stream: true``). Off by default: quick
-    # tunnels do not support SSE well (D21); the local /v1 always streams.
+    # Let the public API stream (``stream: true``). Off by default: quick tunnels do
+    # not support SSE well; the local /v1 always streams.
     public_stream: bool = False
+    # The local /v1 (127.0.0.1 only) accepts requests without an API key; they run as
+    # the admin, unlimited. With an API key the key's limits apply, exactly as on the
+    # public API. False = the local /v1 also requires a key.
+    local_keyless: bool = True
 
 
 @dataclass
 class TunnelSettings:
-    enabled: bool = False
+    enabled: bool = False  # start the tunnel with the node (the admin page can toggle it)
     mode: str = "quick"  # quick | named | off
     cloudflared: str = "cloudflared"
-    # For mode=named: the tunnel token from the Cloudflare dashboard (env:NAME recommended)
-    token: str = ""
+    token: str = ""  # mode=named: the tunnel token (env:NAME recommended)
     extra_args: list[str] = field(default_factory=list)
-    # mode=named in "tunnels.ui" / "tunnels.api": this tunnel's own https URL (its
-    # hostname is accepted by the Host check and shown as the link).
-    public_url: str = ""
+    public_url: str = ""  # mode=named: this tunnel's own https URL
 
 
 @dataclass
-class WeekReset:
-    weekday: str = "sun"
-    time: str = "04:00"  # HH:MM, 24h
-    timezone: str = "local"  # "local" (the host's zone) or an IANA name such as Asia/Taipei
+class TierLimits:
+    """One tier's limits (also the shape of a key's custom limits). ``0`` = unlimited.
+
+    Token and request-count limits count over a rolling window of
+    ``limits.window_hours`` (default 5 h). Input (prompt) and output (completion)
+    tokens are limited separately: agent requests are input-heavy (~100K prompt
+    tokens, ~1-2K output), and on a local GPU reading a prompt is far cheaper than
+    generating tokens."""
+
+    requests_per_minute: int = 0
+    max_concurrent: int = 0  # requests of this key running at once (0 = queue.slots)
+    input_tokens_per_window: int = 0
+    output_tokens_per_window: int = 0
+    requests_per_window: int = 0
+    max_output_tokens: int = 0  # cap on max_tokens of one request
+    priority: int = 3  # queue order: 1 is served first (1..5)
+
+    @classmethod
+    def keys(cls) -> tuple[str, ...]:
+        return tuple(f.name for f in fields(cls))
+
+    def as_dict(self) -> dict:
+        return {k: getattr(self, k) for k in self.keys()}
 
 
-@dataclass
-class UsageSettings:
-    window_seconds: int = 5400  # 1.5-hour bucket: time from empty to full
-    recover_at: float = 0.25  # LOW -> NORMAL when the bucket is back to this share
-    debt_floor: float = 0.25  # the bucket may go down to -debt_floor x capacity
-    low_mode: str = "wait"  # wait | block
-    week_reset: WeekReset = field(default_factory=WeekReset)
-
-
-@dataclass
-class TierSettings:
-    """One tier's limits. ``0`` for bucket / weekly / budget means not limited."""
-
-    priority: int
-    max_concurrent: int
-    bucket: int = 0  # 1.5-hour bucket capacity (tokens)
-    weekly: int = 0  # weekly limit (tokens)
-    budget: int = 0  # GUEST: total per key
-    reset: bool = False  # GUEST: reset the budget weekly
-    on_bucket_empty: str = "low"  # as_normal (keep NORMAL's queue place) | low
-
-
-def default_tiers() -> dict[str, TierSettings]:
+def default_tiers() -> dict[str, TierLimits]:
+    """Defaults sized for AI-agent use (Claude Code / Cline style): one request is
+    ~100K input tokens, a busy session sends 30-100 requests per hour. Reasoning in
+    docs/ADMIN_API.md ("Limits and cooldown")."""
     return {
-        "vip3": TierSettings(priority=1, max_concurrent=3),
-        "vip2": TierSettings(priority=2, max_concurrent=2),
-        "vip1": TierSettings(priority=3, max_concurrent=2, bucket=240000, weekly=3000000,
-                             on_bucket_empty="as_normal"),
-        "normal": TierSettings(priority=4, max_concurrent=1, bucket=80000, weekly=1000000),
-        "guest": TierSettings(priority=5, max_concurrent=1, bucket=20000, budget=50000, reset=False),
+        "light": TierLimits(requests_per_minute=10, max_concurrent=1,
+                            input_tokens_per_window=2_000_000,
+                            output_tokens_per_window=200_000, priority=4),
+        "standard": TierLimits(requests_per_minute=30, max_concurrent=2,
+                               input_tokens_per_window=8_000_000,
+                               output_tokens_per_window=600_000, priority=3),
+        "vip": TierLimits(requests_per_minute=60, max_concurrent=4,
+                          input_tokens_per_window=30_000_000,
+                          output_tokens_per_window=2_000_000, priority=2),
+        "unlimited": TierLimits(priority=1),
     }
+
+
+@dataclass
+class LimitSettings:
+    window_hours: float = 5.0
+    default_tier: str = "standard"
+    tiers: dict[str, TierLimits] = field(default_factory=default_tiers)
+
+    @property
+    def window_seconds(self) -> int:
+        return int(self.window_hours * 3600)
 
 
 @dataclass
 class QueueSettings:
     slots: int = 6  # must match the backend's parallel slots and context
     max_length: int = 30
-    max_per_account: int = 2
+    max_per_account: int = 4  # waiting requests per key
     max_wait_seconds: dict[str, float] = field(
-        default_factory=lambda: {"public": 60.0, "local": 600.0})
+        default_factory=lambda: {"public": 300.0, "local": 600.0})
     fair_share_every: int = 6
 
 
 @dataclass
 class Listeners:
-    """Ports of the three entry points (all bound to 127.0.0.1)."""
+    """Both bound to 127.0.0.1. ``local``: admin page + local /v1. ``public``: the API
+    the tunnel points at (``/<secret>/v1``); it has no admin routes at all."""
 
-    local: int = 8781  # local console + key-less /v1
-    public_ui: int = 8780  # account website (tunnel #1)
-    public_api: int = 8782  # /<gate>/v1, /<gate>/e2e/v1, /<gate>/worker/ws (tunnel #2)
+    local: int = 8781
+    public: int = 8782
 
 
 @dataclass
-class Tunnels:
-    """Two independent tunnels: ``ui`` (account website) and ``api`` (API link)."""
-
-    ui: TunnelSettings = field(default_factory=TunnelSettings)
-    api: TunnelSettings = field(default_factory=TunnelSettings)
+class AdminSettings:
+    password_hash: str = ""
 
 
 @dataclass
 class Config:
     server: ServerSettings
     backends: list[Backend]
-    accounts: dict[str, Account]
-    default_quota: Quota
     tunnel: TunnelSettings
     model_aliases: dict[str, str]
     path: Path | None = None
     roles: list[str] = field(default_factory=lambda: ["gateway"])
     model: str = ""  # the single model every request is sent to ("" = not set)
-    usage: UsageSettings = field(default_factory=UsageSettings)
-    tiers: dict[str, TierSettings] = field(default_factory=default_tiers)
+    admin: AdminSettings = field(default_factory=AdminSettings)
+    limits: LimitSettings = field(default_factory=LimitSettings)
     queue: QueueSettings = field(default_factory=QueueSettings)
     listeners: Listeners = field(default_factory=Listeners)
-    tunnels: Tunnels = field(default_factory=Tunnels)
-    # Account used by the key-less local /v1. Not set: the first admin account.
-    local_account: str = ""
+    warnings: list[str] = field(default_factory=list)
 
     @property
     def data_path(self) -> Path:
@@ -274,8 +228,16 @@ class Config:
     def backend(self, name: str) -> Backend | None:
         return next((b for b in self.backends if b.name == name), None)
 
-    def account(self, username: str) -> Account | None:
-        return self.accounts.get(username)
+    def tier(self, name: str | None) -> TierLimits:
+        """The tier ``name`` (unknown / None = the default tier)."""
+        tiers = self.limits.tiers
+        if name and name in tiers:
+            return tiers[name]
+        return tiers.get(self.limits.default_tier) or TierLimits()
+
+    def tier_name(self, name: str | None) -> str:
+        """``name`` if it is a tier, else the default tier's name."""
+        return name if name and name in self.limits.tiers else self.limits.default_tier
 
 
 def _as_list(value: Any, what: str) -> list:
@@ -342,21 +304,6 @@ def _choice(value: Any, choices: tuple, what: str) -> str:
     return text
 
 
-def _check_timezone(name: str, what: str) -> str:
-    if name == "local":
-        return name
-    try:
-        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-
-        ZoneInfo(name)
-    except (ZoneInfoNotFoundError, ValueError, OSError):
-        raise ConfigError(
-            f"{what} must be 'local' or a time zone name such as Asia/Taipei, got {name!r}"
-            " (on Windows, IANA names need the 'tzdata' package)"
-        ) from None
-    return name
-
-
 def _parse_roles(value: Any) -> list[str]:
     if value is None:
         return ["gateway"]
@@ -368,57 +315,49 @@ def _parse_roles(value: Any) -> list[str]:
     return roles
 
 
-def _parse_usage(value: Any) -> UsageSettings:
-    u = _mapping(value, "usage")
-    _check_keys(u, UsageSettings.__dataclass_fields__, "usage")
-    w = _mapping(u.pop("week_reset", None), "usage.week_reset")
-    _check_keys(w, WeekReset.__dataclass_fields__, "usage.week_reset")
-    week = WeekReset()
-    if "weekday" in w:
-        week.weekday = _choice(w["weekday"], WEEKDAYS, "usage.week_reset.weekday")
-    if "time" in w:
-        t = str(w["time"]).strip()
-        m = re.fullmatch(r"(\d{1,2}):(\d{2})", t)
-        if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
-            raise ConfigError(f"usage.week_reset.time must be HH:MM (24h), got {w['time']!r}")
-        week.time = f"{int(m.group(1)):02d}:{m.group(2)}"
-    if "timezone" in w:
-        week.timezone = _check_timezone(str(w["timezone"]), "usage.week_reset.timezone")
-    out = UsageSettings(week_reset=week)
-    if "window_seconds" in u:
-        out.window_seconds = _int(u["window_seconds"], "usage.window_seconds", 1)
-    if "recover_at" in u:
-        out.recover_at = _float(u["recover_at"], "usage.recover_at", 0.0, 1.0)
-    if "debt_floor" in u:
-        out.debt_floor = _float(u["debt_floor"], "usage.debt_floor", 0.0, 1.0)
-    if "low_mode" in u:
-        out.low_mode = _choice(u["low_mode"], LOW_MODES, "usage.low_mode")
-    return out
-
-
-def _apply_tier_values(base: TierSettings, data: dict, what: str) -> TierSettings:
-    _check_keys(data, TierSettings.__dataclass_fields__, what)
+def parse_tier_limits(data: Any, what: str, base: TierLimits | None = None) -> TierLimits:
+    """A tier (or a key's custom limits) from a mapping; missing keys come from
+    ``base`` (default: all unlimited). Raises :class:`ConfigError`."""
+    d = _mapping(data, what)
+    _check_keys(d, TierLimits.keys(), what)
     values: dict[str, Any] = {}
-    for key, val in data.items():
-        name = f"{what}.{key}"
-        if key in ("priority", "max_concurrent"):
-            values[key] = _int(val, name, 1)
-        elif key in ("bucket", "weekly", "budget"):
-            values[key] = 0 if val is None else _int(val, name, 0)
-        elif key == "reset":
-            values[key] = _bool(val, name)
-        elif key == "on_bucket_empty":
-            values[key] = _choice(val, ON_BUCKET_EMPTY, name)
-    return replace(base, **values)
+    for key, val in d.items():
+        if key == "priority":
+            values[key] = _int(val, f"{what}.{key}", 1)
+            if values[key] > 5:
+                raise ConfigError(f"{what}.priority must be 1-5, got {values[key]}")
+        else:
+            values[key] = 0 if val is None else _int(val, f"{what}.{key}", 0)
+    return replace(base or TierLimits(), **values)
 
 
-def _parse_tiers(value: Any) -> dict[str, TierSettings]:
-    t = _mapping(value, "tiers")
-    _check_keys(t, TIER_NAMES, "tiers")
+TIER_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
+
+
+def _parse_limits(value: Any) -> LimitSettings:
+    d = _mapping(value, "limits")
+    _check_keys(d, ("window_hours", "default_tier", "tiers"), "limits")
+    out = LimitSettings()
+    if "window_hours" in d:
+        out.window_hours = _float(d["window_hours"], "limits.window_hours", 0.1, 24 * 31)
     tiers = default_tiers()
-    for name, data in t.items():
-        tiers[name] = _apply_tier_values(tiers[name], _mapping(data, f"tiers.{name}"), f"tiers.{name}")
-    return tiers
+    for name, data in _mapping(d.get("tiers"), "limits.tiers").items():
+        name = str(name)
+        if not TIER_NAME_RE.fullmatch(name):
+            raise ConfigError(f"limits.tiers: invalid tier name {name!r} (a-z, 0-9, _ -)")
+        if data is None:  # "name: null" removes a built-in tier
+            tiers.pop(name, None)
+            continue
+        tiers[name] = parse_tier_limits(data, f"limits.tiers.{name}", tiers.get(name))
+    if not tiers:
+        raise ConfigError("limits.tiers must keep at least one tier")
+    out.tiers = tiers
+    if "default_tier" in d:
+        out.default_tier = str(d["default_tier"])
+    if out.default_tier not in tiers:
+        raise ConfigError(f"limits.default_tier {out.default_tier!r} is not one of "
+                          f"{sorted(tiers)}")
+    return out
 
 
 def _parse_queue(value: Any) -> QueueSettings:
@@ -439,6 +378,10 @@ def _parse_queue(value: Any) -> QueueSettings:
 def _parse_listeners(value: Any) -> Listeners:
     raw = _mapping(value, "listeners")
     data = {str(k).replace("-", "_"): v for k, v in raw.items()}
+    if "public_api" in data and "public" not in data:  # v0.2 name
+        data["public"] = data.pop("public_api")
+    data.pop("public_api", None)
+    data.pop("public_ui", None)  # v0.2 account website: gone
     _check_keys(data, LISTENER_NAMES, "listeners")
     out = Listeners()
     for key, val in data.items():
@@ -446,9 +389,8 @@ def _parse_listeners(value: Any) -> Listeners:
         if port > 65535:
             raise ConfigError(f"listeners.{key} must be a port (1-65535), got {port}")
         setattr(out, key, port)
-    ports = [getattr(out, name) for name in LISTENER_NAMES]
-    if len(ports) != len(set(ports)):
-        raise ConfigError(f"listeners must use three different ports, got {ports}")
+    if out.local == out.public:
+        raise ConfigError(f"listeners.local and listeners.public must differ, got {out.local}")
     return out
 
 
@@ -459,25 +401,34 @@ def _parse_tunnel(value: Any, what: str) -> TunnelSettings:
     tunnel.token = resolve_secret(tunnel.token)
     if tunnel.mode not in ("quick", "named", "off"):
         raise ConfigError(f"{what}.mode must be quick | named | off")
+    tunnel.enabled = _bool(tunnel.enabled, f"{what}.enabled")
     return tunnel
 
 
-def _parse_tunnels(value: Any) -> Tunnels:
-    t = _mapping(value, "tunnels")
-    _check_keys(t, ("ui", "api"), "tunnels")
-    return Tunnels(ui=_parse_tunnel(t.get("ui"), "tunnels.ui"),
-                   api=_parse_tunnel(t.get("api"), "tunnels.api"))
+def _legacy_admin_hash(raw: dict) -> str:
+    accounts = raw.get("accounts")
+    if not isinstance(accounts, dict):
+        return ""
+    for acc in accounts.values():
+        if isinstance(acc, dict) and acc.get("role") == "admin" and acc.get("password_hash"):
+            return str(acc["password_hash"])
+    acc = accounts.get(ADMIN_USER)
+    return str(acc.get("password_hash") or "") if isinstance(acc, dict) else ""
+
+
+TOP_LEVEL_KEYS = ("server", "backends", "admin", "tunnel", "model_aliases", "roles", "model",
+                  "limits", "queue", "listeners", "tiers", *LEGACY_KEYS)
 
 
 def parse_config(raw: dict | None, path: Path | None = None) -> Config:
     raw = raw or {}
     if not isinstance(raw, dict):
         raise ConfigError("config root must be a mapping")
+    _check_keys(raw, TOP_LEVEL_KEYS, "top-level")
+    warnings: list[str] = []
 
-    srv_raw = dict(raw.get("server") or {})
-    unknown = set(srv_raw) - set(ServerSettings.__dataclass_fields__)
-    if unknown:
-        raise ConfigError(f"unknown server keys: {sorted(unknown)}")
+    srv_raw = _mapping(raw.get("server"), "server")
+    _check_keys(srv_raw, ServerSettings.__dataclass_fields__, "server")
     server = ServerSettings(**srv_raw)
     try:
         server.port = int(server.port)
@@ -485,12 +436,12 @@ def parse_config(raw: dict | None, path: Path | None = None) -> Config:
         server.sse_keepalive = float(server.sse_keepalive)
     except (TypeError, ValueError):
         raise ConfigError("server.port / session_minutes / sse_keepalive must be numbers") from None
-    # Docker / scripts may override where data lives without editing the file.
     if os.environ.get("LLMOP_DATA_DIR"):
         server.data_dir = os.environ["LLMOP_DATA_DIR"]
     if server.cookie_secure not in ("auto", "always", "never"):
         raise ConfigError("server.cookie_secure must be auto | always | never")
     server.public_stream = _bool(server.public_stream, "server.public_stream")
+    server.local_keyless = _bool(server.local_keyless, "server.local_keyless")
 
     backends: list[Backend] = []
     for i, b in enumerate(_as_list(raw.get("backends"), "backends")):
@@ -505,81 +456,57 @@ def parse_config(raw: dict | None, path: Path | None = None) -> Config:
         b.setdefault("base_url", DEFAULT_URLS[btype])
         b["api_key"] = resolve_secret(b.get("api_key"))
         b["models"] = [str(m) for m in _as_list(b.get("models", ["*"]), "backend models")]
-        unknown = set(b) - set(Backend.__dataclass_fields__)
-        if unknown:
-            raise ConfigError(f"backends[{i}] unknown keys: {sorted(unknown)}")
+        _check_keys(b, Backend.__dataclass_fields__, f"backends[{i}]")
         backends.append(Backend(**b))
     names = [b.name for b in backends]
     if len(names) != len(set(names)):
         raise ConfigError("backend names must be unique")
 
-    default_quota = Quota.from_dict(raw.get("default_quota"))
+    # ---- admin (v0.2 configs: the first admin account's password)
+    admin_raw = _mapping(raw.get("admin"), "admin")
+    _check_keys(admin_raw, AdminSettings.__dataclass_fields__, "admin")
+    admin = AdminSettings(password_hash=str(admin_raw.get("password_hash") or "")
+                          or _legacy_admin_hash(raw))
 
-    tiers = _parse_tiers(raw.get("tiers"))
-    tier_keys = set(TierSettings.__dataclass_fields__)
+    # ---- tunnel (v0.2 configs: tunnels.api)
+    tunnel = _parse_tunnel(raw.get("tunnel"), "tunnel")
+    tunnels = raw.get("tunnels")
+    if isinstance(tunnels, dict) and isinstance(tunnels.get("api"), dict) \
+            and (not raw.get("tunnel") or not tunnel.enabled):
+        legacy = _parse_tunnel(tunnels["api"], "tunnels.api")
+        if legacy.enabled or legacy.mode == "named" or legacy.public_url:
+            tunnel = legacy
 
-    accounts: dict[str, Account] = {}
-    acc_raw = raw.get("accounts") or {}
-    if not isinstance(acc_raw, dict):
-        raise ConfigError("accounts must be a mapping of username -> settings")
-    for username, a in acc_raw.items():
-        username = str(username)
-        if not username or any(c in username for c in " /\\:"):
-            raise ConfigError(f"invalid username: {username!r}")
-        a = dict(a or {})
-        if not a.get("password_hash"):
-            raise ConfigError(
-                f"account {username!r} has no password_hash (run: llmop hash-password)"
-            )
-        role = a.get("role", "user")
-        if role not in ROLES:
-            raise ConfigError(f"account {username!r}: role must be one of {ROLES}")
-        quota = Quota.from_dict(a.pop("quota", None), base=default_quota)
-        a["models"] = [str(m) for m in _as_list(a.get("models", ["*"]), "account models")]
-        tier = _choice(a.pop("tier", "normal"), ACCOUNT_TIERS, f"account {username!r}: tier")
-        overrides = {k: a.pop(k) for k in list(a) if k in tier_keys}
-        limits = _apply_tier_values(tiers[tier], overrides, f"accounts.{username}")
-        unknown = set(a) - (set(Account.__dataclass_fields__) - {"tier", "limits"})
-        if unknown:
-            raise ConfigError(f"account {username!r} unknown keys: {sorted(unknown)}")
-        if "max_api_keys" in a:
-            a["max_api_keys"] = _int(a["max_api_keys"], f"account {username!r}: max_api_keys", 0)
-        accounts[username] = Account(username=username, quota=quota, tier=tier, limits=limits, **a)
-
-    tunnel = _parse_tunnel(raw.get("tunnel"), "tunnel")  # v0.1 single tunnel (kept)
+    # ---- legacy keys of the multi-account era: accepted, ignored
+    old = [k for k in LEGACY_KEYS if raw.get(k) not in (None, {}, "", [])]
+    if raw.get("tiers") not in (None, {}):
+        old.append("tiers")
+    if old:
+        warnings.append(
+            "config.yaml still has settings of the old multi-account version that are no "
+            f"longer used: {', '.join(old)}. They are ignored; API keys and their limits "
+            "are managed on the admin page now (see config.example.yaml).")
 
     aliases = {str(k): str(v) for k, v in (raw.get("model_aliases") or {}).items()}
-
     model = raw.get("model")
     if model is None:
         model = ""
     elif not isinstance(model, str):
         raise ConfigError(f"model must be a model name (text), got {model!r}")
 
-    local_account = raw.get("local_account")
-    if local_account is None or local_account == "":
-        local_account = next((n for n, acc in accounts.items() if acc.is_admin), "")
-    else:
-        local_account = str(local_account)
-        if local_account not in accounts:
-            raise ConfigError(f"local_account {local_account!r} is not an account in this file")
-
     return Config(
         server=server,
         backends=backends,
-        accounts=accounts,
-        default_quota=default_quota,
         tunnel=tunnel,
         model_aliases=aliases,
         path=path,
         roles=_parse_roles(raw.get("roles")),
         model=model.strip(),
-        usage=_parse_usage(raw.get("usage")),
-        tiers=tiers,
+        admin=admin,
+        limits=_parse_limits(raw.get("limits")),
         queue=_parse_queue(raw.get("queue")),
         listeners=_parse_listeners(raw.get("listeners")),
-        tunnels=_parse_tunnels(raw.get("tunnels")),
-        local_account=local_account,
+        warnings=warnings,
     )
 
 

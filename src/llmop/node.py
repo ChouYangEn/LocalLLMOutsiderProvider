@@ -1,20 +1,19 @@
-"""The v0.2 node: everything this machine runs, in one process and one event loop.
+"""The node: everything this machine runs, in one process and one event loop.
 
-``llmop serve`` calls :func:`run_node`. Depending on ``roles`` and ``listeners``:
+``llmop serve`` calls :func:`run_node`. Depending on ``roles``:
 
-* three uvicorn servers (all on 127.0.0.1): ``local`` (console + key-less ``/v1`` +
-  ``/worker/ws``; ``proxy_headers`` off), ``public-ui`` (account website) and
-  ``public-api`` (``/<gate>/v1``, ``/<gate>/e2e/v1``, ``/<gate>/worker/ws``);
+* two uvicorn servers, both on 127.0.0.1 and both always running: ``local`` (admin
+  page + admin API + local ``/v1`` + ``/worker/ws``; ``proxy_headers`` off) and
+  ``public`` (``/<gate>/v1``, ``/<gate>/e2e/v1``, ``/<gate>/worker/ws``);
+* the tunnel to ``public`` - a runtime switch (:class:`~llmop.tunnelctl.TunnelControl`):
+  on at start when ``--tunnel`` is given, or (without ``--tunnel``/``--no-tunnel``)
+  when the admin page last left it on, or else when ``tunnel.enabled`` is true;
 * when ``roles`` has ``worker``: B's worker in-process, connected to the local
-  listener over loopback (``ws://127.0.0.1:<local>/worker/ws``). Its keys and state
-  stay in ``$LLMOP_HOME/worker`` (``llmop worker init`` once); a worker that was never
-  registered is registered automatically with a fresh one-time token;
-* two independent :class:`~llmop.tunnel.TunnelManager` (``ui`` -> public-ui,
-  ``api`` -> public-api). Replacing the API tunnel never touches the UI tunnel;
+  listener over loopback (``ws://127.0.0.1:<local>/worker/ws``);
 * startup checks (slots vs. the backends' parallel requests, context splitting).
 
 Shutdown (Ctrl+C, SIGTERM or :meth:`Node.request_stop`): the servers finish their
-requests, the worker task is cancelled, the tunnels are stopped, the database closed.
+requests, the worker task is cancelled, the tunnel is stopped, the database closed.
 """
 
 from __future__ import annotations
@@ -31,12 +30,12 @@ from dataclasses import replace
 from typing import Any, Callable
 
 from . import __version__
-from .config import Config, TunnelSettings
+from .config import Config
 
 log = logging.getLogger("llmop.node")
 
 KEEP_ALIVE_SECONDS = 100  # > cloudflared's 90 s idle keep-alive (see cli.py)
-TUNNEL_URL_WAIT = 60.0  # seconds to wait for a replacement API tunnel's URL
+TUNNEL_REQUEST_KV = "tunnel_request"  # written by: llmop tunnel on|off
 SECURE_HINT = 'pip install "localllm-outsider-provider[secure]"'
 
 
@@ -68,6 +67,7 @@ def startup_warnings(cfg: Config) -> list[str]:
     if "gateway" in cfg.roles and not cfg.model:
         out.append("model is not set in config.yaml: requests keep the model the client "
                    "asks for. Set model: <name> to use one model for everyone.")
+    out.extend(cfg.warnings)
     return out
 
 
@@ -104,19 +104,10 @@ def _install_log_redaction() -> None:
         logger.addFilter(_RedactWebSocketPath())
 
 
-def _tunnel_settings(settings: TunnelSettings, force: bool | None) -> TunnelSettings | None:
-    """None = do not start this tunnel."""
-    if force is False:
-        return None
-    if force is None and (not settings.enabled or settings.mode == "off"):
-        return None
-    return settings if settings.mode != "off" else replace(settings, mode="quick")
-
-
 # --------------------------------------------------------------------------- the node
 class _Server:
     """uvicorn.Server without its own signal handling (the node owns the signals;
-    three servers capturing them would leave all but one running)."""
+    two servers capturing them would leave one running)."""
 
     def __init__(self, name: str, app: Any, port: int, *, proxy_headers: bool,
                  forwarded_allow_ips: str, log_level: str, access_log: bool) -> None:
@@ -149,8 +140,8 @@ class _Server:
 
 
 class Node:
-    """One node. ``tunnels`` / ``worker``: None = follow the config, True / False =
-    force. ``state``: an :class:`~llmop.app.AppState` to use (tests); by default
+    """One node. ``tunnels`` / ``worker``: None = follow the remembered switch / the
+    config, True / False = force (not remembered). ``state``: an :class:`~llmop.app.AppState` to use (tests); by default
     one is built from ``config``. ``tunnel_factory`` replaces TunnelManager (tests)."""
 
     def __init__(
@@ -180,7 +171,6 @@ class Node:
         self.watch_task: asyncio.Task | None = None
         self._stop = asyncio.Event()
         self._stopped = False
-        self._tunnel_lock = asyncio.Lock()
         self._gate_seen: str | None = None  # current gate hash (rotation reminder)
 
     # ------------------------------------------------------------ helpers
@@ -195,30 +185,8 @@ class Node:
         return "worker" in self.cfg.roles
 
     def local_url(self, name: str) -> str:
-        port = {"local": self.cfg.listeners.local, "ui": self.cfg.listeners.public_ui,
-                "api": self.cfg.listeners.public_api}[name]
+        port = {"local": self.cfg.listeners.local, "public": self.cfg.listeners.public}[name]
         return f"http://127.0.0.1:{port}"
-
-    def _forbidden(self) -> set[int]:
-        from .tunnel import forbidden_tunnel_ports
-
-        return forbidden_tunnel_ports(self.cfg)
-
-    def _make_tunnel(self, name: str, settings: TunnelSettings):
-        state = self.state
-        on_url = None
-        if name == "api":
-            def on_url(_url: str) -> None:
-                link = getattr(state, "api_link", None)
-                if link is not None:
-                    for row in _api_link_rows(link.current_url(), "and /e2e/v1"):
-                        self.out(row)
-        public = settings.public_url or (self.cfg.server.public_url if name == "ui" else "")
-        return self.tunnel_factory(
-            settings, self.local_url("ui" if name == "ui" else "api"), state.store,
-            self.cfg.data_path, on_url=on_url, public_url=public, name=name,
-            forbidden_ports=self._forbidden(), single_instance=(name == "ui"),
-        )
 
     # ------------------------------------------------------------ start
     async def start(self) -> None:
@@ -226,8 +194,7 @@ class Node:
 
         cfg = self.cfg
         if self.gateway:
-            ports = [cfg.listeners.local, cfg.listeners.public_ui, cfg.listeners.public_api]
-            for port in ports:
+            for port in (cfg.listeners.local, cfg.listeners.public):
                 ok, why = port_free(port)
                 if not ok:
                     raise NodeError(
@@ -237,8 +204,12 @@ class Node:
             log.warning("%s", warning)
             self.out(f"WARNING: {warning}")
         if self.state is None:
-            self.state = build_state(cfg)
+            self.state = build_state(cfg, tunnel_factory=self.tunnel_factory)
         state = self.state
+        ctl = getattr(state, "tunnel_ctl", None)
+        if ctl is not None:
+            ctl.factory = self.tunnel_factory
+            ctl.out = self.out
         if self.gateway:
             _install_log_redaction()
             self._clear_stale_urls()
@@ -247,11 +218,9 @@ class Node:
             apps = [
                 ("local", create_app(state=state, surface="local", port=cfg.listeners.local),
                  cfg.listeners.local, False, access),
-                ("public-ui", create_app(state=state, surface="public-ui"),
-                 cfg.listeners.public_ui, True, access),
                 # the public API logs through RedactedAccessLog (the path holds the gate)
-                ("public-api", create_app(state=state, surface="public-api"),
-                 cfg.listeners.public_api, True, False),
+                ("public", create_app(state=state, surface="public"),
+                 cfg.listeners.public, True, False),
             ]
             for name, app, port, proxy, acc in apps:
                 srv = _Server(name, app, port, proxy_headers=proxy, forwarded_allow_ips=forwarded,
@@ -259,11 +228,8 @@ class Node:
                 srv.task = asyncio.create_task(srv.run(), name=f"llmop-{name}")
                 self.servers.append(srv)
             await self._wait_started()
-            link = getattr(state, "api_link", None)
-            if link is not None:
-                link.restart_tunnel = self.restart_api_tunnel
             self.watch_task = asyncio.create_task(self._watch(), name="llmop-watch")
-            self._start_tunnels()
+            self._start_tunnel()
         if self.run_worker:
             self.worker_task = self._start_worker()
         self._banner()
@@ -282,50 +248,24 @@ class Node:
     def _clear_stale_urls(self) -> None:
         from .tunnel import clear_stale_public_url
 
-        for name in ("ui", "api"):
-            try:
-                clear_stale_public_url(self.state.store, self.cfg.data_path, name)
-            except Exception:
-                pass
+        try:
+            clear_stale_public_url(self.state.store, self.cfg.data_path, "api")
+        except Exception:
+            pass
 
-    def _start_tunnels(self) -> None:
-        state = self.state
-        for name in ("ui", "api"):
-            settings = _tunnel_settings(getattr(self.cfg.tunnels, name), self.want_tunnels)
-            if settings is None:
-                continue
-            tunnel = self._make_tunnel(name, settings)
-            state.tunnels[name] = tunnel
-            if name == "ui":
-                state.tunnel = tunnel  # v0.1 readers (public_url, admin page)
-            if not tunnel.start():
-                self.out(f"WARNING: the {name} tunnel did not start; continuing without it")
+    def _start_tunnel(self) -> None:
+        ctl = getattr(self.state, "tunnel_ctl", None)
+        if ctl is None:
+            return
+        want = self.want_tunnels if self.want_tunnels is not None else ctl.wanted_at_start()
+        if want and not ctl.start():
+            self.out("WARNING: the tunnel did not start; the local API keeps working. "
+                     "Fix the problem above, then switch it on from the admin page.")
 
     async def restart_api_tunnel(self) -> bool:
-        """Replace only the API tunnel: start a new cloudflared, wait for its URL,
-        then stop the old one. False when there is no API tunnel to replace (or it is
-        a named tunnel, whose host name never changes)."""
-        async with self._tunnel_lock:
-            state = self.state
-            settings = _tunnel_settings(self.cfg.tunnels.api, self.want_tunnels)
-            if settings is None or settings.mode == "named":
-                return False
-            old = state.tunnels.get("api")
-            new = self._make_tunnel("api", settings)
-            if not new.start():
-                raise RuntimeError("the new API tunnel could not start")
-            loop = asyncio.get_running_loop()
-            deadline = loop.time() + TUNNEL_URL_WAIT
-            while not getattr(new, "url", None):
-                if loop.time() > deadline or getattr(new, "status", "") == "error":
-                    await asyncio.to_thread(new.stop)
-                    raise RuntimeError("the new API tunnel got no URL in time")
-                await asyncio.sleep(0.2)
-            state.tunnels["api"] = new
-            if old is not None:
-                await asyncio.to_thread(old.stop)
-            log.info("api tunnel replaced")
-            return True
+        """Replace the tunnel (new quick-tunnel host name); see TunnelControl.restart."""
+        ctl = getattr(self.state, "tunnel_ctl", None)
+        return False if ctl is None else await ctl.restart()
 
     def check_api_link(self) -> None:
         """R-08: after a rotation (here or by the CLI) remind the operator about remote
@@ -359,6 +299,19 @@ class Node:
 
             sync_scheduler(state.scheduler, state.config)
 
+    async def poll_tunnel_request(self) -> bool:
+        """Carry out ``llmop tunnel on|off`` from another process (kv tunnel_request)."""
+        ctl = getattr(self.state, "tunnel_ctl", None)
+        if ctl is None:
+            return False
+        got = self.state.store.kv_get(TUNNEL_REQUEST_KV)
+        if not got or got[0] not in ("on", "off"):
+            return False
+        self.state.store.kv_set(TUNNEL_REQUEST_KV, "")
+        await ctl.set_enabled(got[0] == "on")
+        self.out(f"tunnel switched {got[0]} (llmop tunnel {got[0]})")
+        return True
+
     async def _watch(self) -> None:
         """Every second: pick up a gate / host change made by ``llmop tunnel rotate-api``,
         close worker connections of an expired gate and notice a listener that died."""
@@ -370,6 +323,10 @@ class Node:
                     await link.poll_requests()
             except Exception as exc:
                 log.warning("api link request failed: %s", type(exc).__name__)
+            try:
+                await self.poll_tunnel_request()
+            except Exception as exc:
+                log.warning("tunnel switch request failed: %s", type(exc).__name__)
             try:
                 from .apilink import ROTATION_TICK
 
@@ -435,25 +392,26 @@ class Node:
     # ------------------------------------------------------------ banner
     def _banner(self) -> None:
         cfg, line = self.cfg, "=" * 66
-        rows = ["", line, f"  llmop {__version__} - Local LLM Outsider Provider (node)", ""]
+        rows = ["", line, f"  llmop {__version__} - Local LLM Outsider Provider", ""]
         if self.gateway:
-            link = getattr(self.state, "api_link", None)
+            keyless = "API key optional" if cfg.server.local_keyless else "API key required"
             rows += [
-                f"  Console   : {self.local_url('local')}/   (this computer only)",
-                f"  Accounts  : {self.local_url('ui')}/   (tunnel 'ui')",
+                f"  Admin page : {self.local_url('local')}/   (this computer only)",
+                f"  Local API  : {self.local_url('local')}/v1   ({keyless})",
             ]
-            if link is not None:
-                rows += _api_link_rows(link.current_url(), "tunnel 'api'; keep it private")
-            for name in ("ui", "api"):
-                t = self.state.tunnels.get(name)
-                if t is not None:
-                    status = "NOT running - see above" if t.status == "error" else \
-                        f"{t.mode} tunnel starting"
-                    rows.append(f"  Tunnel {name:<3}: {status}")
+            ctl = getattr(self.state, "tunnel_ctl", None)
+            t = ctl.status() if ctl is not None else {"status": "off"}
+            if t["status"] == "off":
+                rows.append("  Tunnel     : off  (switch it on from the admin page)")
+            elif t["status"] == "error":
+                rows.append("  Tunnel     : NOT running - see above")
+            else:
+                rows.append(f"  Tunnel     : {t.get('mode')} tunnel starting; the public API "
+                            "link appears below and on the admin page")
         rows += [
-            f"  Config    : {cfg.path}",
-            f"  Data      : {cfg.data_path}",
-            "  Stop      : press Ctrl+C or close this window",
+            f"  Config     : {cfg.path}",
+            f"  Data       : {cfg.data_path}",
+            "  Stop       : press Ctrl+C or close this window",
             line, "",
         ]
         for r in rows:
@@ -490,24 +448,13 @@ class Node:
                 await asyncio.wait(pending, timeout=5)
         state = self.state
         if state is not None:
-            for name, tunnel in list(state.tunnels.items()):
+            for _name, tunnel in list(state.tunnels.items()):
                 with contextlib.suppress(Exception):
                     await asyncio.to_thread(tunnel.stop)
             with contextlib.suppress(Exception):
                 await state.router.aclose()
             with contextlib.suppress(Exception):
                 state.store.close()
-
-
-def _api_link_rows(url: str, note: str) -> list[str]:
-    """Banner rows for the API link: the secret path is masked (this output often ends
-    up in a log file); the full link is only printed by ``llmop tunnel show-api``."""
-    from .apilink import mask_api_link
-
-    if not url:
-        return []
-    return [f"  API link  : {mask_api_link(url)}/v1   ({note})",
-            "  Full link : llmop tunnel show-api"]
 
 
 def _print(text: str) -> None:

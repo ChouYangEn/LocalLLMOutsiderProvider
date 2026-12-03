@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0a1（預發布）
+
+- 單一管理員：沒有使用者帳號；一個 `llmop serve`（Windows：一個 `Start.bat`）同時開管理頁＋本機 `/v1`
+  （`listeners.local`）與公開 API（`listeners.public`，tunnel 只指向這裡，一律要 API 金鑰）。
+- 管理頁改版（連線、API 金鑰、用量儀表板、設定四頁，淺色／深色主題），只透過 `docs/ADMIN_API.md` 的 JSON API。
+- 每把金鑰的等級與自訂限制（輸入／輸出 token、每分鐘請求數、並行數），滾動視窗與冷卻倒數。
+- Tunnel 在管理頁（或 `llmop tunnel on|off`）隨時開關，選擇會記住。
+
 ## 0.3.0a4（2026-11-23，預發布）
 
 - `llmop serve` 的啟動畫面不再印完整的 API 連結：只印遮罩版（主機名＋秘密路徑前 3 個字＋`…`，例如

@@ -1,8 +1,8 @@
-"""``forward``: send one OpenAI-style request to a backend, enforcing the account's
-model permissions and quota, and record its token usage.
+"""``forward``: send one OpenAI-style request to a backend, enforcing the key's
+limits, and record its token usage.
 
-Shared by the API layer (``/v1/*``) and the web playground (``key_id=None``), so it
-does not depend on the incoming Request. It always returns a Response; errors are
+Used by the API layer (``/v1/*``); ``key=None`` is the key-less local admin. It does
+not depend on the incoming Request. It always returns a Response; errors are
 OpenAI-shaped. A returned streaming Response must be sent (its cleanup - usage
 record, quota lease, backend slot - runs while / after it is sent).
 
@@ -10,7 +10,7 @@ v0.2 (DISPATCH T-6, TIERS 7.3-7.5): the configured single ``model`` replaces the
 request's ``model``; when ``state.scheduler`` exists its priority queue replaces the
 per-backend semaphore (``: queue ...`` SSE comments while a stream waits, 429 +
 ``Retry-After`` when the wait is too long); after each request the usage tables are
-charged (``QuotaManager.settle`` / ``UsageManager.charge``); with ``sanitize`` the
+recorded in ``usage_events`` (the per-key windows count from there); with ``sanitize`` the
 client never sees backend error details (they go to the log); a backend context
 overflow becomes 400 ``context_length_exceeded``.
 """
@@ -32,10 +32,8 @@ from starlette.responses import Response, StreamingResponse
 from starlette.types import Receive, Scope, Send
 
 from ..backends import BackendAdapter, BackendError, ModelNotFound
-from ..auth import usage_username
 from ..backends.base import context_error, error_fields, is_context_overflow, parse_upstream_error
-from ..config import Account, Config
-from ..quota import Lease, QuotaDenied
+from ..quota import Lease, QuotaDenied, subject_of
 from ..scheduler import TIERS as QUEUE_TIERS
 from ..scheduler import QueueFull, QueueTimeout
 from ..store import ApiKey, UsageEvent
@@ -86,18 +84,6 @@ def backend_detail(exc: BackendError) -> str:
             "backend text not stored")
 
 
-def model_permitted(account: Account, cfg: Config, requested: str, backend: str, upstream: str) -> bool:
-    """May ``account`` use ``requested`` (routed to ``upstream`` on ``backend``)?
-
-    An alias is allowed when the account lists the alias itself or its target;
-    any name is allowed when the account lists the upstream model (``:latest``
-    ignored) or ``"<backend>/<model>"``.
-    """
-    if requested in cfg.model_aliases and account.may_use_model(requested):
-        return True
-    return account.may_use_model(upstream) or account.may_use_model(f"{backend}/{upstream}")
-
-
 # ---------------------------------------------------------------------- errors
 def client_error(exc: BackendError, sanitize: bool, request_id: str = "") -> ApiError:
     """``exc`` as the client sees it. With ``sanitize`` the backend's own wording
@@ -125,7 +111,7 @@ def queue_error(exc: QueueFull | QueueTimeout) -> ApiError:
                         f"(queue position {pos}, retry in ~{wait}s)",
                         code="queue_wait", headers=headers)
     if exc.reason == "account":
-        return ApiError(429, f"你已有太多請求在排隊，約 {wait} 秒後再試 "
+        return ApiError(429, f"這把 key 已有太多請求在排隊，約 {wait} 秒後再試 "
                         f"(too many of your requests are waiting, retry in ~{wait}s)",
                         code="queue_full", headers=headers)
     return ApiError(503, f"排隊人數已滿，約 {wait} 秒後再試 "
@@ -174,26 +160,21 @@ def _clamp_max_tokens(body: dict, cap: int | None) -> None:
         body["max_tokens"] = cap
 
 
-def _acquire(state: AppState, account: Account | None, key: ApiKey | None = None) -> Lease:
+def _acquire(state: AppState, key: ApiKey | None) -> Lease:
     try:
-        if key is not None:
-            return state.quota.acquire(account, key)
-        return state.quota.acquire(account)
+        return state.quota.acquire(key)
     except QuotaDenied as exc:
-        if exc.code == "account_disabled":
-            raise ApiError(403, exc.message, code="account_disabled") from None
-        if getattr(exc, "status", 429) == 401:  # dead GUEST key
-            raise ApiError(401, exc.message, code=exc.code) from None
-        headers = dict(state.quota.headers(account)) if account is not None else {}
+        if exc.status == 403:
+            raise ApiError(403, exc.message, code=exc.code) from None
+        headers = dict(state.quota.headers(key))
         if exc.retry_after:
             headers["Retry-After"] = str(int(exc.retry_after))
-        # OpenAI uses type "insufficient_quota" / "requests" for these two codes.
-        etype = "insufficient_quota" if exc.code == "insufficient_quota" else "requests"
-        raise ApiError(429, exc.message, type=etype, code=exc.code, headers=headers) from None
+        raise ApiError(429, exc.message, type="rate_limit_error", code=exc.code,
+                       headers=headers) from None
 
 
-def _queue_tier(lease: Lease, account: Account | None) -> str:
-    tier = lease.queue_tier or (getattr(account, "tier", None) if account is not None else "guest")
+def _queue_tier(lease: Lease) -> str:
+    tier = lease.queue_tier
     return tier if tier in QUEUE_TIERS else "normal"
 
 
@@ -203,24 +184,23 @@ class _Call:
     (or scheduler slot), and writes its usage record exactly once (:meth:`finish`)."""
 
     def __init__(
-        self, state: AppState, endpoint: str, account: Account | None, key_id: str | None,
+        self, state: AppState, endpoint: str, key: ApiKey | None,
         client_ip: str, client_model: str, request_id: str, stream: bool,
         adapter: BackendAdapter, lease: Lease, started: float, *,
-        key: ApiKey | None = None, zone: str | None = None, sanitize: bool = False,
+        zone: str | None = None, sanitize: bool = False,
     ):
         self.state = state
         self.key = key
-        self.usage_name = usage_username(account, key)
-        self.zone = zone or "local"  # scheduler zone ("local" for the playground)
+        self.key_id = key.id if key is not None else None
+        self.usage_name = subject_of(key)
+        self.zone = zone or "local"
         self.sanitize = sanitize
         self.scheduler = getattr(state, "scheduler", None)
-        self.tier = _queue_tier(lease, account)
+        self.tier = _queue_tier(lease)
         self.ticket: Any = None
         self._slot_cm: Any = None
         self.detail = ""  # backend error detail (for the usage record / log only)
         self.endpoint = endpoint
-        self.account = account
-        self.key_id = key_id
         self.client_ip = client_ip
         self.client_model = client_model
         self.request_id = request_id
@@ -242,7 +222,7 @@ class _Call:
             from ..app import sync_scheduler
 
             sync_scheduler(self.scheduler, self.state.config)  # R-13: follow config reloads
-            # R-03: the account's own max_concurrent (tier value or its override)
+            # the key's own max_concurrent (tier value or its custom limit)
             cm = self.scheduler.slot(self.usage_name, self.tier, self.zone,
                                      max_concurrent=getattr(self.lease, "max_concurrent", None))
             self.ticket = cm.ticket
@@ -292,22 +272,11 @@ class _Call:
         if self.ticket is not None and self.ticket.started_at is not None:
             h["X-LLMOP-Queue-Waited"] = f"{self.ticket.waited:.1f}"
         try:
-            if self.account is not None:
-                h.update(self.state.quota.headers(self.account))
+            if self.key is not None:
+                h.update(self.state.quota.headers(self.key))
         except Exception:  # headers are a courtesy; never fail the request for them
             log.debug("x-ratelimit headers failed", exc_info=True)
         return h
-
-    def _charge(self) -> None:
-        """Charge the usage tables after the request (TIERS 2: always afterwards)."""
-        tokens = self.prompt_tokens + self.completion_tokens
-        quota = self.state.quota
-        if getattr(quota, "tables", None) is not None:
-            quota.settle(tokens, self.account, self.key)
-            return
-        usage = getattr(self.state, "usage", None)
-        if usage is not None:
-            usage.charge(tokens, self.account, self.key)
 
     async def finish(self, status: str, error: str = "") -> None:
         if self.finished:
@@ -315,13 +284,9 @@ class _Call:
         self.finished = True
         await self.release_slot()
         if self.ticket is not None and self.ticket.started_at is None:
-            # Never served (left the queue, timed out, rejected): no usage (TIERS 11).
+            # Never served (left the queue, timed out, rejected): no usage.
             self.lease.release()
             return
-        try:
-            self._charge()
-        except Exception:
-            log.exception("could not charge usage tables for request %s", self.request_id)
         try:
             self.state.store.record_usage(UsageEvent(
                 username=self.usage_name,
@@ -350,10 +315,8 @@ async def forward(
     endpoint: str,
     body: Any,
     *,
-    account: Account | None,
-    key_id: str | None,
-    client_ip: str = "",
     key: ApiKey | None = None,
+    client_ip: str = "",
     zone: str | None = None,
     stream_ok: bool = True,
     sanitize: bool | None = None,
@@ -361,8 +324,7 @@ async def forward(
     """Forward an OpenAI request body to the right backend.
 
     ``endpoint`` is ``"chat.completions"``, ``"completions"`` or ``"embeddings"``.
-    ``key_id`` is None for the web playground. ``account`` is None only for a GUEST
-    ``key``. ``zone`` (``"local"`` / ``"public"``) picks the scheduler's wait limit
+    ``key`` is None for the key-less local admin (unlimited). ``zone`` (``"local"`` / ``"public"``) picks the scheduler's wait limit
     (None = legacy call, queued as ``"local"``). ``stream_ok=False`` answers
     ``stream: true`` with the complete result as one SSE chunk (TIERS 7.5).
     ``sanitize`` (default: ``zone`` is set) keeps backend error details out of the
@@ -373,8 +335,7 @@ async def forward(
     if sanitize is None:
         sanitize = zone is not None
     try:
-        return await _forward(state, endpoint, body, account, key_id, client_ip, request_id,
-                              key=key, zone=zone, stream_ok=stream_ok, sanitize=sanitize)
+        return await _forward(state, endpoint, body, key, client_ip, request_id, zone=zone, stream_ok=stream_ok, sanitize=sanitize)
     except ApiError as exc:
         return exc.response({"x-request-id": request_id})
     except Exception:
@@ -384,14 +345,12 @@ async def forward(
 
 
 async def _forward(
-    state: AppState, endpoint: str, body: Any, account: Account | None, key_id: str | None,
-    client_ip: str, request_id: str, *, key: ApiKey | None = None, zone: str | None = None,
+    state: AppState, endpoint: str, body: Any, key: ApiKey | None,
+    client_ip: str, request_id: str, *, zone: str | None = None,
     stream_ok: bool = True, sanitize: bool = False,
 ) -> Response:
     if endpoint not in ENDPOINTS:
         raise ValueError(f"unknown endpoint {endpoint!r}")
-    if account is None and key is None:
-        raise ValueError("an account or a GUEST key is required")
     started = time.monotonic()
     cfg = state.config
     single = (getattr(cfg, "model", "") or "").strip()
@@ -409,13 +368,9 @@ async def _forward(
         raise ApiError(404, exc.message, code="model_not_found", param="model") from None
     except BackendError as exc:
         raise client_error(exc, sanitize, request_id) from None
-    if account is not None and not model_permitted(account, cfg, model, adapter.name, upstream):
-        raise ApiError(403, f"Your account is not allowed to use the model '{model}'.",
-                       code="model_not_allowed", param="model")
-
-    lease = _acquire(state, account, key)
-    call = _Call(state, endpoint, account, key_id, client_ip, model, request_id, wants_stream,
-                 adapter, lease, started, key=key, zone=zone, sanitize=sanitize)
+    lease = _acquire(state, key)
+    call = _Call(state, endpoint, key, client_ip, model, request_id, wants_stream,
+                 adapter, lease, started, zone=zone, sanitize=sanitize)
     try:
         if endpoint != "embeddings":
             _clamp_max_tokens(body, lease.max_tokens)

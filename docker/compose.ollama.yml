@@ -10,12 +10,13 @@
 #   3. docker compose -f compose.ollama.yml up -d --build
 #   4. download a model into the Ollama container (once):
 #      docker compose -f compose.ollama.yml exec ollama ollama pull qwen3.5:9b
-#   5. open http://127.0.0.1:8780 and log in as admin
+#   5. create an API key:  docker compose -f compose.ollama.yml exec llmop llmop create-key "laptop"
+#      tunnel on/off:      docker compose -f compose.ollama.yml exec llmop llmop tunnel on
+#      public link:        docker compose -f compose.ollama.yml exec llmop llmop tunnel show-api
 # Every day:
 #   docker compose -f compose.ollama.yml up -d       start (also after a reboot: restart policy)
 #   docker compose -f compose.ollama.yml logs -f     watch the logs (Ctrl+C stops watching only)
 #   docker compose -f compose.ollama.yml down        stop (keys, usage and models are kept)
-# Public https address: add  -f compose.tunnel.yml  to every command (see that file).
 
 name: llmop
 
@@ -26,10 +27,8 @@ services:
       dockerfile: docker/Dockerfile
     image: llmop:local
     restart: unless-stopped
-    ports:
-      # 127.0.0.1 = only this computer can open it. The internet reaches llmop
-      # through the Cloudflare tunnel, never through an open port.
-      - "127.0.0.1:8780:8780"
+    # No "ports:": llmop listens on 127.0.0.1 inside the container only. The internet
+    # reaches the public API through the tunnel llmop starts itself (see docker/README.md).
     volumes:
       - ./config:/config:ro        # docker/config/config.yaml (edit it on Windows; auto-reload)
       - llmop-data:/data           # database: API keys, sessions, usage

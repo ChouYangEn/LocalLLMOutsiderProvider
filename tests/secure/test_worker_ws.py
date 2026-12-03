@@ -264,15 +264,13 @@ def test_one_request_through_testclient_websocket(tmp_path):
     from llmop.quota import QuotaManager
     from llmop.scheduler import Scheduler
     from llmop.store import Store
-    from llmop.usage import UsageManager
 
     from .conftest import ApiClient, make_config
 
     cfg = make_config()
     store = Store(tmp_path / "llmop.sqlite3")
-    usage = UsageManager(store, cfg)
-    state = SimpleNamespace(store=store, config=cfg, usage=usage,
-                            quota=QuotaManager(store, tables=usage), scheduler=Scheduler())
+    state = SimpleNamespace(store=store, config=cfg,
+                            quota=QuotaManager(store, lambda: cfg), scheduler=Scheduler())
     app = FastAPI()
     app.include_router(build_secure_router(state, sync_wait_seconds=5))
 

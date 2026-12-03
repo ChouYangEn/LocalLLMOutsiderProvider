@@ -7,15 +7,18 @@
         reply = c.chat({"messages": [{"role": "user", "content": "你好"}]})
         print(reply["choices"][0]["message"]["content"])
 
-設定檔用終端機建立：``llmop client enroll``（帳號密碼，產生金鑰對、上傳公鑰、核對並釘選 worker 指紋）或
-``llmop client add-plain``（只有一把 key）。說明見 docs/SDK.md。
+Profiles are made in a terminal: ``llmop client prepare`` (makes this computer's signing
+key; send its public key to the owner, who creates the key on the admin page) and then
+``llmop client add`` (saves the key, checks and pins the worker fingerprint), or
+``llmop client add-plain`` (a plain key only). See docs/SDK.md.
 
 ``import llmop.sdk`` 不會載入 fastapi、uvicorn、aiohttp（有測試鎖住）。
 """
 
 from __future__ import annotations
 
-from .client import AsyncClient, Client, EnrollResult, ModelEntry, PinResult, add_plain, enroll, set_link
+from .client import (AsyncClient, Client, EnrollResult, ModelEntry, PinResult, add_key, add_plain, enroll,
+                     prepare_key, set_link)
 from .errors import KIND_HINTS, SdkError
 from .profiles import Profile, list_profiles
 
@@ -28,8 +31,10 @@ __all__ = [
     "PinResult",
     "Profile",
     "SdkError",
+    "add_key",
     "add_plain",
     "enroll",
     "list_profiles",
+    "prepare_key",
     "set_link",
 ]

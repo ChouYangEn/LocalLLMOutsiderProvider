@@ -69,7 +69,7 @@ def _documented_commands() -> set[tuple[tuple[str, ...], tuple[str, ...]]]:
 def test_documents_mention_the_main_commands():
     commands = {words for words, _ in _documented_commands()}
     assert {
-        ("init",), ("serve",), ("add-user",), ("check",),
+        ("init",), ("serve",), ("create-key",), ("check",),
         ("tunnel", "show-api"), ("tunnel", "rotate-api"),
         ("worker", "init"), ("worker", "run"), ("worker", "show-key"), ("worker", "rotate-key"),
         ("worker", "prune-keys"),
@@ -148,7 +148,9 @@ def test_root_readme_covers_the_v02_topics():
         "http://127.0.0.1:8788",          # encrypted client proxy
         "openai_compat",                  # SYNOX direct
         "<秘密路徑>",                     # API link with secret path
-        "GUEST",
+        "llmop tunnel on",
+        "tokens_limit_exceeded",
+        "docs/ADMIN_API.md",
         "必須加密",
         "llmop tunnel rotate-api",
         "Start-Worker.bat", "Start-Client-Proxy.bat", "Rotate-API-Link.bat",

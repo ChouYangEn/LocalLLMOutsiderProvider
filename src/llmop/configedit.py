@@ -1,11 +1,9 @@
 """Comment-preserving edits of ``config.yaml``.
 
-Copied from ``cli.py`` (the "YAML text editing" section) so that other modules (the
-local console, later tasks) can edit the config without importing the CLI. ``cli.py``
-keeps its own copy for now; the integrator may switch it over to this module.
-
-Differences from the copy in ``cli.py``: errors are :class:`~llmop.config.ConfigError`
-instead of ``CliError``, and :func:`_save_edit` logs its warning instead of printing it.
+Used by the admin API (settings, admin password) and the CLI (``init``,
+``set-password``). :func:`save_values` is the one-call entry point: set a few
+``section.key`` values, keep the operator's comments when possible, validate the
+result and write it atomically.
 """
 
 from __future__ import annotations
@@ -101,70 +99,101 @@ def _entry_lines(entry: dict, indent: int) -> list[str]:
     return out
 
 
-def _text_add_account(text: str, username: str, entry: dict) -> str | None:
+_SCALAR_RE = r"(\"[^\"]*\"|'[^']*'|[^#\s][^#]*?|)"
+
+
+def _text_set_value(text: str, path: tuple[str, ...], value) -> str | None:
+    """Set ``key: value`` (``path`` of 1) or ``section:`` / ``  key: value`` (2) in the
+    text, keeping comments. None = cannot do it safely (the YAML fallback is used)."""
     lines, nl, bom = _split_lines(text)
-    sec = _find_top_section(lines, "accounts")
-    if sec is None:
-        while lines and lines[-1] == "":
+    if isinstance(value, dict):
+        return None
+    scalar = json.dumps(value) if path[-1] == "password_hash" else _yaml_scalar(value)
+    if len(path) == 1:
+        pat = re.compile(rf"^({re.escape(path[0])}\s*:\s*){_SCALAR_RE}(\s*(?:#.*)?)$")
+        for k, line in enumerate(lines):
+            m = pat.match(line)
+            if m:
+                lines[k] = m.group(1) + scalar + m.group(3)
+                return _join_lines(lines, nl, bom)
+        while lines and not lines[-1].strip():
             lines.pop()
-        lines += ["", "accounts:", f"  {_yaml_scalar(username)}:", *_entry_lines(entry, 4), ""]
+        lines += [f"{path[0]}: {scalar}", ""]
+        return _join_lines(lines, nl, bom)
+    if len(path) != 2:
+        return None
+    section, key = path
+    sec = _find_top_section(lines, section)
+    if sec is None:
+        while lines and not lines[-1].strip():
+            lines.pop()
+        lines += ["", f"{section}:", f"  {key}: {scalar}", ""]
         return _join_lines(lines, nl, bom)
     start, end, rest = sec
     rest_val = rest.split(" #", 1)[0].strip()
     if rest_val in ("{}", "null", "~"):
-        lines[start] = "accounts:"
+        lines[start] = f"{section}:"
     elif rest_val:
-        return None  # flow style on one line: use the YAML fallback
-    indent = next((_indent_of(lines[j]) for j in range(start + 1, end) if _is_content(lines[j])), None)
-    if indent is None:  # only commented examples: follow their indentation
-        indent = next((_indent_of(lines[j]) for j in range(start + 1, end)
-                       if lines[j].strip() and lines[j][0] == " "), 2)
+        return None  # flow style on one line
+    indent = next((_indent_of(lines[j]) for j in range(start + 1, end) if _is_content(lines[j])), 2)
     if indent <= 0:
         return None
+    pat = re.compile(rf"^( {{{indent}}}{re.escape(key)}\s*:\s*){_SCALAR_RE}(\s*(?:#.*)?)$")
     last = start
     for j in range(start + 1, end):
-        if lines[j].strip() and lines[j][0] in " \t":
+        m = pat.match(lines[j])
+        if m:
+            if not m.group(2):  # "key:" followed by a nested block
+                return None
+            lines[j] = m.group(1) + scalar + m.group(3)
+            return _join_lines(lines, nl, bom)
+        if _is_content(lines[j]):
             last = j
-    block = [f"{' ' * indent}{_yaml_scalar(username)}:", *_entry_lines(entry, indent + 2)]
-    lines[last + 1:last + 1] = block
+    lines.insert(last + 1, f"{' ' * indent}{key}: {scalar}")
     return _join_lines(lines, nl, bom)
 
 
-def _text_set_password(text: str, username: str, pw_hash: str) -> str | None:
-    lines, nl, bom = _split_lines(text)
-    sec = _find_top_section(lines, "accounts")
-    if sec is None:
-        return None
-    start, end, _ = sec
-    indent = next((_indent_of(lines[j]) for j in range(start + 1, end) if _is_content(lines[j])), None)
-    if not indent:
-        return None
-    names = "|".join(re.escape(q) for q in (username, f'"{username}"', f"'{username}'"))
-    key_re = re.compile(rf"^ {{{indent}}}(?:{names})\s*:\s*(#.*)?$")
-    for j in range(start + 1, end):
-        if not key_re.match(lines[j]):
-            continue
-        child_indent: int | None = None
-        hash_line: int | None = None
-        k = j + 1
-        while k < end:
-            s = lines[k]
-            if _is_content(s):
-                ind = _indent_of(s)
-                if ind <= indent:
-                    break
-                if child_indent is None:
-                    child_indent = ind
-                if ind == child_indent and re.match(r"^\s*password_hash\s*:", s):
-                    hash_line = k
-            k += 1
-        new = f"{' ' * (child_indent or indent + 2)}password_hash: {json.dumps(pw_hash)}"
-        if hash_line is not None:
-            lines[hash_line] = new
-        else:
-            lines.insert(j + 1, new)
-        return _join_lines(lines, nl, bom)
-    return None
+def _raw_set_value(raw: dict, path: tuple[str, ...], value) -> dict:
+    node = raw
+    for part in path[:-1]:
+        if not isinstance(node.get(part), dict):
+            node[part] = {}
+        node = node[part]
+    node[path[-1]] = copy.deepcopy(value)
+    return raw
+
+
+def set_values(text: str, changes: dict) -> tuple[str, bool]:
+    """Apply ``{("section", "key"): value, ("model",): value, ...}``; returns
+    ``(new_text, comments_kept)``."""
+    kept = True
+    for path, value in changes.items():
+        path = tuple(path)
+        text, ok = edit_config_text(text, lambda t, p=path, v=value: _text_set_value(t, p, v),
+                                    lambda r, p=path, v=value: _raw_set_value(r, p, v))
+        kept = kept and ok
+    return text, kept
+
+
+def save_values(path: str | os.PathLike, changes: dict) -> Config:
+    """Edit ``path`` (see :func:`set_values`), validate, write. Returns the new Config.
+    Raises :class:`ConfigError` (and changes nothing) when the result is invalid."""
+    path = Path(path)
+    text = _read_text(path) if path.exists() else ""
+    new_text, kept = set_values(text, changes)
+    cfg = _validate_text(new_text, path)
+    _save_edit(path, new_text, kept)
+    return cfg
+
+
+def save_backend(path: str | os.PathLike, btype: str, base_url: str,
+                 model: str | None = None) -> Config:
+    """:func:`set_llm_backend` on the file, validated and written atomically."""
+    path = Path(path)
+    new_text, kept = set_llm_backend(_read_text(path), btype, base_url, model)
+    cfg = _validate_text(new_text, path)
+    _save_edit(path, new_text, kept)
+    return cfg
 
 
 def _text_set_first_backend(text: str, values: dict[str, str]) -> str | None:
@@ -232,24 +261,6 @@ def edit_config_text(
             pass
     dumped = yaml.safe_dump(expected, sort_keys=False, allow_unicode=True, default_flow_style=False)
     return dumped, False
-
-
-def _raw_add_account(raw: dict, username: str, entry: dict) -> dict:
-    accounts = raw.get("accounts")
-    if not isinstance(accounts, dict):
-        accounts = {}
-    accounts[username] = copy.deepcopy(entry)
-    raw["accounts"] = accounts
-    return raw
-
-
-def _raw_set_password(raw: dict, username: str, pw_hash: str) -> dict:
-    acc = raw["accounts"][username]
-    if not isinstance(acc, dict):
-        acc = {}
-        raw["accounts"][username] = acc
-    acc["password_hash"] = pw_hash
-    return raw
 
 
 def _raw_set_first_backend(raw: dict, values: dict[str, str]) -> dict:

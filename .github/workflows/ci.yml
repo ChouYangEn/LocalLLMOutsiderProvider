@@ -49,7 +49,6 @@ jobs:
           for f in compose.ollama.yml compose.vllm.yml compose.host-ollama.yml; do
             echo "== $f"
             docker compose -f "$f" config -q
-            docker compose -f "$f" -f compose.tunnel.yml config -q
           done
 
       - name: Build image
