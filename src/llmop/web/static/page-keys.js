@@ -1,5 +1,6 @@
 // API Keys: list, create (the secret is shown once), inline settings per key, reset usage, revoke.
-// API: GET/POST /keys, PATCH/DELETE /keys/{id}, POST /keys/{id}/reset-usage, GET /tiers.
+// API: GET/POST /keys, PATCH/DELETE /keys/{id}, POST /keys/{id}/reset-usage, GET /tiers,
+// GET /backend/models (suggestions for the per-key model allowlist).
 import {api, qs, h, clear, icon, badge, button, iconButton, copyBox, copyButton, switchEl, select, field, meter,
   alertBox, emptyState, loadingBlock, errorBlock, toastOk, toastError, toast, confirmAction, formDialog, openDialog,
   showFieldError, clearFieldErrors, countdown, busy, dl,
@@ -285,6 +286,42 @@ export function mount(root, ctx) {
     };
   }
 
+  // ---------------------------------------------------------------- model allowlist (editor + create)
+  let backendModels = null; // promise of the backend's model ids (fetched once per mount)
+  function loadBackendModels() {
+    if (!backendModels) {
+      backendModels = api("GET", "/backend/models")
+        .then((r) => (r.models || []).map((m) => (typeof m === "string" ? m : m && m.id)).filter(Boolean))
+        .catch(() => []);
+    }
+    return backendModels;
+  }
+  /** Comma-separated input + clickable chips of the backend's models. Empty = all models. */
+  function modelInput(current) {
+    const input = h("input", {class: "input mono", name: "models", autocomplete: "off", spellcheck: "false",
+      placeholder: "留空 = 全部模型", value: (current || []).join(", ")});
+    const chips = h("div", {class: "chips"});
+    const parse = () => [...new Set(input.value.split(",").map((x) => x.trim()).filter(Boolean))];
+    const render = (ids) => {
+      const on = new Set(parse());
+      clear(chips, ids.map((id) => h("button", {type: "button", class: "chip chip-btn" + (on.has(id) ? " chip-on" : ""),
+        onclick: () => {
+          const list = parse();
+          const next = list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
+          input.value = next.join(", ");
+          input.dispatchEvent(new Event("input", {bubbles: true}));
+          render(ids);
+        }}, id)));
+    };
+    loadBackendModels().then(render);
+    input.addEventListener("input", () => loadBackendModels().then(render));
+    return {
+      el: h("div", {}, field("可用模型", input, {hint: "逗號分隔；留空 = 全部（預設）。點下方後端模型可加入／移除。"}), chips),
+      /** The list, or null for "all models". */
+      value() { const v = parse(); return v.length ? v : null; },
+    };
+  }
+
   // ---------------------------------------------------------------- inline editor
   function buildEditor(k) {
     const revoked = k.state === "revoked";
@@ -312,6 +349,7 @@ export function mount(root, ctx) {
     const tierSel = select(tierOptions(), k.tier || "", {name: "tier"});
     const tierInfo = h("p", {class: "field-hint"});
     const limits = limitInputs(k.custom_limits);
+    const models = modelInput(k.models);
     const enc = select(ENCRYPTION_OPTIONS, k.encryption, {name: "encryption"});
     const sig = h("textarea", {class: "input mono", name: "sig_public_key", rows: "3", spellcheck: "false",
       placeholder: "使用者執行 llmop client prepare 後得到的 Ed25519 公鑰"});
@@ -334,6 +372,7 @@ export function mount(root, ctx) {
           field("名稱", name),
           field("備註", note),
           field("到期時間（選填）", expires, {hint: "留空 = 永不過期。"}),
+          models.el,
           h("div", {class: "editor-info"}, info)),
         h("fieldset", {}, h("legend", {}, "用量限制"),
           field("等級", tierSel), tierInfo,
@@ -364,6 +403,8 @@ export function mount(root, ctx) {
       if (toLocalInput(exp) !== toLocalInput(k.expires_at)) body.expires_at = exp;
       const custom = limits.value();
       if (JSON.stringify(custom || null) !== JSON.stringify(k.custom_limits || null)) body.custom_limits = custom;
+      const mlist = models.value();
+      if (JSON.stringify(mlist || []) !== JSON.stringify(k.models || [])) body.models = mlist || [];
       if (!Object.keys(body).length) {
         toast("沒有需要儲存的變更。", {kind: "info"});
         return;
@@ -399,6 +440,7 @@ export function mount(root, ctx) {
     const sigField = field("使用者的簽章公鑰", sig, {hint: "「必須加密」時必填。"});
     const expires = h("input", {class: "input", type: "datetime-local", name: "expires_at"});
     const limits = limitInputs(null);
+    const models = modelInput([]);
     const sync = () => {
       tierInfo.textContent = tierSummary(tiers.tiers[tierSel.value || tiers.default_tier], tiers.window_hours);
       limits.setTier(tierSel.value);
@@ -418,8 +460,9 @@ export function mount(root, ctx) {
           h("div", {}, field("等級", tierSel), tierInfo),
           field("端對端加密", enc)),
         sigField,
-        h("details", {class: "details"}, h("summary", {}, "進階：到期時間與自訂限制"),
+        h("details", {class: "details"}, h("summary", {}, "進階：到期時間、可用模型與自訂限制"),
           field("到期時間", expires, {hint: "留空 = 永不過期。"}),
+          models.el,
           h("p", {class: "field-hint"}, "自訂限制：留空 = 沿用等級的值；填 0 = 這一項不限制。"),
           limits.el),
       ],
@@ -433,6 +476,8 @@ export function mount(root, ctx) {
         if (expires.value) body.expires_at = fromLocalInput(expires.value);
         const custom = limits.value();
         if (custom) body.custom_limits = custom;
+        const mlist = models.value();
+        if (mlist) body.models = mlist;
         const r = await api("POST", "/keys", body);
         load();
         secretDialog(r.key, r.secret);

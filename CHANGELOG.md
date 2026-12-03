@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.0a2（預發布）
+
+- 每把 API key 可選的「可用模型」清單（`models`；空＝全部，預設）。管理頁 API 金鑰的編輯列與建立視窗（後端模型可點選加入）、
+  `llmop create-key/set-key --models a,b`、admin API `models` 欄位。資料庫自動遷移，舊 key 一律＝全部模型、行為不變。
+- `GET /v1/models`、`GET /v1/models/{id}`、`GET /e2e/v1/models` 只列這把 key 能用的模型（與後端實際有的取交集；
+  `config.model` 固定單一模型時只列那一個、且要 key 允許）。列模型不扣 token，但算進 `requests_per_minute`；
+  回應加 `Cache-Control: private, max-age=30`。
+- 直通模式（`model: ""`）：請求不允許的模型 → 404 `model_not_found`（在扣額度之前）；沒帶 `model` → 用 key 清單的第一個。
+  固定單一模型模式行為不變（清單不含 `config.model` 的 key 會得到 404）。
+- 不變：key 格式、驗證、既有端點的回應形狀、SDK 公開介面。
+
 ## 0.4.0a1（預發布）
 
 - 單一管理員：沒有使用者帳號；一個 `llmop serve`（Windows：一個 `Start.bat`）同時開管理頁＋本機 `/v1`

@@ -36,7 +36,7 @@ from pathlib import Path
 from . import security
 from .protocol import ProtocolError
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 ENCRYPTION_MODES = ("optional", "required")
 REG_TOKEN_TTL_SECONDS = 3600
 
@@ -61,12 +61,13 @@ CREATE TABLE IF NOT EXISTS {table} (
     note           TEXT NOT NULL DEFAULT '',
     disabled       INTEGER NOT NULL DEFAULT 0,
     limits         TEXT,                -- JSON custom limits (NULL = the tier's)
-    usage_reset_at REAL                 -- usage before this does not count
+    usage_reset_at REAL,                -- usage before this does not count
+    models         TEXT                 -- JSON list of allowed models (NULL = all)
 )"""
 API_KEY_COLUMNS = (
     "id", "username", "name", "key_hash", "display", "created_at", "last_used_at",
     "expires_at", "revoked_at", "sig_public_key", "encryption", "tier", "budget_tokens",
-    "reset", "label", "note", "disabled", "limits", "usage_reset_at",
+    "reset", "label", "note", "disabled", "limits", "usage_reset_at", "models",
 )
 
 SCHEMA = API_KEYS_DDL.format(table="api_keys") + """;
@@ -178,6 +179,7 @@ class ApiKey:
     disabled: bool = False
     limits: dict | None = None  # custom limits (TierLimits keys); None = the tier's
     usage_reset_at: float | None = None
+    models: list[str] | None = None  # allowed model ids; None / empty = all models
 
     @property
     def active(self) -> bool:
@@ -331,6 +333,7 @@ class Store:
         *, sig_public_key: str | None = None, encryption: str = "optional",
         tier: str | None = None, label: str = "", note: str = "",
         limits: dict | None = None, disabled: bool = False,
+        models: list[str] | None = None,
     ) -> tuple[str, ApiKey]:
         """Returns ``(plaintext_key, record)``. The plaintext is never stored."""
         if encryption not in ENCRYPTION_MODES:
@@ -352,15 +355,17 @@ class Store:
             note=note.strip()[:500],
             disabled=bool(disabled),
             limits=dict(limits) if limits else None,
+            models=list(models) if models else None,
         )
         self._exec(
             "INSERT INTO api_keys (id, username, name, key_hash, display, created_at, expires_at,"
-            " sig_public_key, encryption, tier, label, note, disabled, limits)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " sig_public_key, encryption, tier, label, note, disabled, limits, models)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (rec.id, rec.username, rec.name, security.sha256_hex(key), rec.display,
              rec.created_at, expires_at, rec.sig_public_key, rec.encryption, rec.tier,
              rec.label, rec.note, int(rec.disabled),
-             json.dumps(rec.limits) if rec.limits else None),
+             json.dumps(rec.limits) if rec.limits else None,
+             json.dumps(rec.models) if rec.models else None),
         )
         return key, rec
 
@@ -374,6 +379,7 @@ class Store:
             tier=row["tier"], budget_tokens=row["budget_tokens"], reset=bool(row["reset"]),
             label=row["label"], note=row["note"], disabled=bool(row["disabled"]),
             limits=_load_limits(row["limits"]), usage_reset_at=row["usage_reset_at"],
+            models=_load_models(row["models"]),
         )
 
     def get_api_key(self, key_id: str) -> ApiKey | None:
@@ -391,7 +397,7 @@ class Store:
         return self._key_row(row)
 
     KEY_FIELDS = ("name", "note", "tier", "limits", "encryption", "sig_public_key",
-                  "disabled", "expires_at", "usage_reset_at", "label")
+                  "disabled", "expires_at", "usage_reset_at", "label", "models")
 
     def update_api_key(self, key_id: str, changes: dict) -> ApiKey | None:
         """Change any of :attr:`KEY_FIELDS`. Returns the new record, or None when there
@@ -406,6 +412,8 @@ class Store:
         values = dict(changes)
         if "limits" in values:
             values["limits"] = json.dumps(values["limits"]) if values["limits"] else None
+        if "models" in values:
+            values["models"] = json.dumps(list(values["models"])) if values["models"] else None
         if "disabled" in values:
             values["disabled"] = int(bool(values["disabled"]))
         if values:
@@ -818,3 +826,16 @@ def _load_limits(text: str | None) -> dict | None:
     except ValueError:
         return None
     return data if isinstance(data, dict) and data else None
+
+
+def _load_models(text: str | None) -> list[str] | None:
+    if not text:
+        return None
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(data, list):
+        return None
+    out = [m for m in data if isinstance(m, str) and m]
+    return out or None

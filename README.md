@@ -110,7 +110,7 @@ client = OpenAI(base_url="https://<api 主機>/<秘密路徑>/v1", api_key="sk-l
 print(client.chat.completions.create(model="any", messages=[{"role": "user", "content": "你好"}]).choices[0].message.content)
 ```
 
-端點：`GET /v1/models`（只有一筆）、`POST /v1/chat/completions`、`POST /v1/completions`、`POST /v1/embeddings`、`GET /v1/me`
+端點：`GET /v1/models`（這把 key 能用的模型；設了 `model` 時只有那一筆）、`POST /v1/chat/completions`、`POST /v1/completions`、`POST /v1/embeddings`、`GET /v1/me`
 （這把 key 的等級、上限、剩餘量與冷卻時間）。錯誤格式跟 OpenAI 一樣，429 會帶 `Retry-After` 與 `x-ratelimit-*`。
 直連的內容閘道與 Cloudflare 都看得到。
 
@@ -135,6 +135,12 @@ print(client.chat.completions.create(model="any", messages=[{"role": "user", "co
 - 管理頁的「API 金鑰」：名稱、等級（tier）、可選的自訂上限、加密（可選／必須加密）、到期時間。key **只顯示一次**。
   也可以用指令：`llmop create-key bob --tier standard`、`llmop keys`、`llmop set-key`、`llmop revoke-key ID`。
 - 每把 key 可以暫停（`enabled: false`，回 403 `key_disabled`）、改等級、改上限、重設用量、撤銷。
+- **可用模型**（0.4.0a2，選填）：每把 key 可以限制只能用哪些模型（管理頁「可用模型」、`--models a,b`、admin API `models`）。
+  留空＝全部（預設；舊 key 都是這樣，行為不變）。兩種模式由 `config.yaml` 的 `model` 決定：
+  - **固定單一模型**（`model: qwen3.5:9b`）：所有請求都改送這個模型；key 的清單沒有它就什麼都不能用（404 `model_not_found`）。
+  - **直通**（`model: ""`）：照請求的 `model` 轉送；`GET /v1/models` 只列這把 key 能用、後端真的有的模型；
+    不在清單內 → 404 `model_not_found`；請求沒帶 `model` → 用 key 清單的第一個。
+  列模型（`GET /v1/models`）不扣 token，但算進每分鐘請求數。細節見 [docs/ADMIN_API.md](docs/ADMIN_API.md)「Model allowlist」。
 - 把 **API 連結＋key** 交給對方；對方用 `GET <API 連結>/v1/me` 查剩餘量與冷卻。
 
 ## 每把 key 的上限與冷卻
@@ -185,7 +191,7 @@ llmop tunnel rotate-api --change-host --grace 600
 別的程式（例如 agent、聊天工具）要用這台伺服器時，裝 SDK 就好，不用裝伺服器的套件：
 
 ```bash
-pip install "localllm-outsider-provider[sdk] @ https://github.com/ChouYangEn0401/LocalLLMOutsiderProvider/releases/download/v0.4.0a1/localllm_outsider_provider-0.4.0a1-py3-none-any.whl"
+pip install "localllm-outsider-provider[sdk] @ https://github.com/ChouYangEn0401/LocalLLMOutsiderProvider/releases/download/v0.4.0a2/localllm_outsider_provider-0.4.0a2-py3-none-any.whl"
 ```
 
 這個套件不在 PyPI 上，所以一定要寫 GitHub Release 的 wheel 網址（只寫套件名會裝不到）。
