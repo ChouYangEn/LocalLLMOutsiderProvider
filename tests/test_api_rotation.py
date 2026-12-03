@@ -8,9 +8,6 @@ import pytest
 
 from llmop.apilink import ApiLink, RotationError, to_seconds
 from llmop.store import Store
-from llmop.web import build_web_router
-
-from test_web_v2 import ALLOWED_PUBLIC_WRITES, login, make_client, make_state, routes_of
 
 H, D = 3600.0, 86400.0
 
@@ -139,58 +136,3 @@ def test_tick_initialises_missing_deadline(link, clock):
 
 
 # ---------------------------------------------------------------- console endpoints
-def web(link_obj=None):
-    state = make_state()
-    state.api_link = link_obj or ApiLink(state.store, None, clock=Clock())
-    c = make_client(state, "local")
-    return state, c, {"X-CSRF-Token": login(c, "root")}
-
-
-def test_endpoints_validate_save_extend_and_rotate():
-    state, c, h = web()
-    url = "/ui/api/admin/api-link/rotation"
-    info = c.get(url).json()
-    assert info["enabled"] is False and info["next_rotation_at"] is None
-    assert c.post(url, json={"interval": 1, "unit": "days"}).status_code == 403  # CSRF
-    r = c.post(url, json={"interval": 1, "unit": "days", "grace": 1, "grace_unit": "days"}, headers=h)
-    assert r.status_code == 400 and "寬限期" in r.json()["error"]["message"]
-    for bad in ({"interval": "x", "unit": "days"}, {"interval": -1, "unit": "days"},
-                {"interval": 1, "unit": "weeks"}):
-        assert c.post(url, json=bad, headers=h).status_code == 400
-    r = c.post(url, json={"interval": 3.5, "unit": "days", "grace": 2, "grace_unit": "hours"}, headers=h)
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["interval_seconds"] == 3.5 * D and body["grace_seconds"] == 2 * H
-    assert body["next_rotation_at"] == body["now"] + 3.5 * D
-    r = c.post(url + "/extend", json={"amount": 12, "unit": "hours"}, headers=h)
-    assert r.json()["next_rotation_at"] == body["next_rotation_at"] + 12 * H
-    assert c.post(url + "/extend", json={"amount": 0, "unit": "hours"}, headers=h).status_code == 400
-    # rotate-now (existing route) uses the configured grace and restarts the timer
-    state.api_link.clock.t += 1 * D
-    r = c.post("/ui/api/admin/api-link/rotate", json={}, headers=h)
-    assert r.status_code == 200
-    got = c.get(url).json()
-    assert got["next_rotation_at"] == state.api_link.clock.t + 3.5 * D
-    assert got["old_link_valid_until"] == state.api_link.clock.t + 2 * H
-
-
-def test_endpoints_unavailable_without_link_and_for_non_admin():
-    state = make_state()
-    c = make_client(state, "local")
-    login(c, "root")
-    assert c.get("/ui/api/admin/api-link/rotation").status_code == 503
-    c2 = make_client(make_state(), "local")
-    login(c2, "alice")
-    assert c2.get("/ui/api/admin/api-link/rotation").status_code == 403
-
-
-def test_endpoints_absent_on_public_surface():
-    state, _, _ = web()
-    pub = make_client(state, "public")
-    login(pub, "root")
-    for path in ("/ui/api/admin/api-link/rotation", "/ui/api/admin/api-link/rotation/extend"):
-        assert pub.get(path).status_code in (404, 405)
-        assert pub.post(path, json={}).status_code in (404, 405)
-    routes = routes_of(build_web_router(state, "public"))
-    assert not any("api-link/rotation" in p for _, p in routes)
-    assert ("POST", "/ui/api/admin/api-link/rotation") not in ALLOWED_PUBLIC_WRITES

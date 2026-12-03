@@ -3,10 +3,11 @@
 v0.2 的決策 D5 是**事後記帳**：准入時只看「已經結算的用量」，進行中的請求不預扣。所以同時送出
 好幾筆時，合計可以超過上限一點；這裡驗證超出的幅度有上界：
 
-    結束後的總用量 ≤ (上限 − 1) + 同時進行的上限 × 單筆用量
+    used input tokens <= (limit - 1) + max_concurrent x input tokens per request
 
-同時進行的上限是帳號的 ``quota.max_concurrent``（超過的請求立刻被拒絕，不會排隊後再放行）。
-超過上限之後，下一筆一定被擋。
+The concurrency bound is the key's ``max_concurrent`` (custom limit); with
+a queue limit of 0 waiting per key extra requests are refused at once instead of waiting.
+Once over the limit, the next request is always refused.
 
 另一個性質沿用 B：一筆請求不能要求後端回好幾份答案（n／best_of），否則單筆用量沒有上界；
 worker 在呼叫後端之前就擋下（src/llmop/worker/handler.py）。
@@ -20,9 +21,9 @@ import pytest
 
 from .harness import FAKE_USAGE, MODELS, wait_until
 
-LIMIT = 20  # 每日 token 上限：比一筆（16）多、比兩筆（32）少
+LIMIT = 20  # input tokens per window: more than one request (11), less than two (22)
 MAX_CONCURRENT = 2
-PER_REQUEST = sum(FAKE_USAGE["ollama"])  # 假後端每筆回報 11 + 5 個 token
+PER_REQUEST = FAKE_USAGE["ollama"][0]  # the fake backend reports 11 input + 5 output tokens
 SENT = 6
 
 
@@ -50,10 +51,10 @@ async def test_one_request_cannot_ask_the_backend_for_several_completions(make_s
 
 @pytest.mark.parametrize("path", ["encrypted", "plaintext"], ids=["加密面e2e", "明文v1"])
 async def test_concurrent_overshoot_of_the_daily_token_limit_is_bounded(make_stack, path):
-    # 帳號的同時上限（quota.max_concurrent）與排程器的每帳號同時上限（NORMAL 等級的 max_concurrent）
-    # 都設成 2，兩筆真的同時在後端跑。
-    stack = await make_stack(alice={"quota": {"tokens_per_day": LIMIT, "max_concurrent": MAX_CONCURRENT}},
-                             tiers={"normal": {"max_concurrent": MAX_CONCURRENT}})
+    # The key may run 2 at once (passed to the scheduler); nobody may wait in the queue.
+    limits = {"input_tokens_per_window": LIMIT, "max_concurrent": MAX_CONCURRENT}
+    stack = await make_stack(key_extra={"custom_limits": limits})
+    stack.state.scheduler.max_per_account = 0  # (the config allows >= 1; tests may go lower)
     backend = stack.backends["ollama"]
     backend.delay = 30  # 前幾筆卡在後端，直到測試放行
 
@@ -62,7 +63,7 @@ async def test_concurrent_overshoot_of_the_daily_token_limit_is_bounded(make_sta
             status, data, _ = await stack.chat(MODELS["ollama"], max_tokens=60)
             return status, data
     else:
-        _, plain_key = await stack.portal.create_key("明文 key")
+        _, plain_key = await stack.console.create_key("plain key", custom_limits=limits)
 
         async def one() -> tuple[int, dict]:
             return await stack.plain("POST", "/v1/chat/completions", api_key=plain_key, json_body={
@@ -77,14 +78,14 @@ async def test_concurrent_overshoot_of_the_daily_token_limit_is_bounded(make_sta
         refused = [t.result() for t in tasks if t.done()]
         for status, data in refused:
             assert status == 429, data
-            assert data["error"]["code"] in ("quota_exceeded", "rate_limit_exceeded"), data
+            assert data["error"]["code"] in ("queue_wait", "queue_full"), data
     finally:
         backend.release.set()
     results = await asyncio.gather(*tasks)
     assert sorted(status for status, _ in results) == [200] * MAX_CONCURRENT + [429] * (SENT - MAX_CONCURRENT)
 
     # 事後記帳：兩筆都放行了，合計超過上限，但超出的幅度不超過上界。
-    used = stack.state.store.tokens_since("alice", 0)
+    used = sum(row["prompt_tokens"] for row in stack.state.store.recent_usage(None, 100))
     assert used == MAX_CONCURRENT * PER_REQUEST
     assert used <= (LIMIT - 1) + MAX_CONCURRENT * PER_REQUEST
     assert len(backend.calls) == MAX_CONCURRENT
@@ -93,5 +94,5 @@ async def test_concurrent_overshoot_of_the_daily_token_limit_is_bounded(make_sta
     backend.delay = 0
     status, data = await one()
     assert status == 429, data
-    assert data["error"]["code"] in ("quota_exceeded", "insufficient_quota"), data
+    assert data["error"]["code"] in ("quota_exceeded", "tokens_limit_exceeded"), data
     assert len(backend.calls) == MAX_CONCURRENT

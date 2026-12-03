@@ -121,13 +121,15 @@ def test_upgraded_file_still_works_and_reopens(v01_file):
     assert s.tokens_since("alice", 0) == 15
     assert s.kv_get("public_url")[0] == "https://x.example"
     assert [k.id for k in s.list_api_keys("bob", include_revoked=True)] == ["key_2"]
-    _, guest = s.create_guest_key("visitor")  # username may now be NULL
-    assert s.get_api_key(guest.id).username is None
+    _, new = s.create_api_key(name="agent", limits={"requests_per_minute": 3}, note="n")
     s.record_usage(UsageEvent(username="alice", endpoint="e", model="m", backend="b",
                               prompt_tokens=1))
     s.close()
     s2 = Store(v01_file)  # second open: nothing to migrate, nothing lost
-    assert s2.get_api_key(guest.id).is_guest
+    got = s2.get_api_key(new.id)
+    assert (got.name, got.limits, got.note, got.disabled) == ("agent", {"requests_per_minute": 3}, "n", False)
+    old = s2.get_api_key("key_1")
+    assert (old.note, old.disabled, old.limits, old.usage_reset_at) == ("", False, None, None)
     assert s2.find_api_key(OLD_KEY).id == "key_1"
     assert s2.tokens_since("alice", 0) == 16
     cols = {r[1]: r for r in s2._db.execute("PRAGMA table_info(api_keys)")}
@@ -158,8 +160,8 @@ def test_new_key_columns_roundtrip():
     plain, rec = s.create_api_key("alice", "k", sig_public_key="pub", encryption="required",
                                   label="lbl")
     got = s.find_api_key(plain)
-    assert (got.sig_public_key, got.encryption, got.label, got.tier, got.is_guest) == \
-        ("pub", "required", "lbl", None, False)
+    assert (got.sig_public_key, got.encryption, got.label, got.tier, got.state) == \
+        ("pub", "required", "lbl", None, "active")
     assert s.get_api_key(rec.id) == got
 
 

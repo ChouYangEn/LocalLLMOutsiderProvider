@@ -20,20 +20,18 @@ from llmop.app import build_state, create_app
 from llmop.config import parse_config
 
 PW = security.hash_password("pw-123456", n=2**4)
-PORTS = {"local": 18781, "public_ui": 18780, "public_api": 18782}
-UI_HOST, API_HOST = "ui.example.test", "api.example.test"
+PORTS = {"local": 18781, "public": 18782}
+API_HOST = "api.example.test"
 
 
 def raw_config(tmp_path: Path, **extra) -> dict:
     raw = {
         "server": {"data_dir": str(tmp_path / "data")},
         "backends": [{"name": "ollama", "type": "ollama", "base_url": "http://127.0.0.1:11434"}],
-        "accounts": {"root": {"password_hash": PW, "role": "admin"}},
+        "admin": {"password_hash": PW},
         "model": "qwen3.5:9b",
-        "local_account": "root",
         "listeners": dict(PORTS),
-        "tunnels": {"ui": {"public_url": f"https://{UI_HOST}"},
-                    "api": {"public_url": f"https://{API_HOST}"}},
+        "tunnel": {"mode": "named", "public_url": f"https://{API_HOST}"},
     }
     raw.update(extra)
     return raw
@@ -84,10 +82,9 @@ def node(tmp_path, fake_net):
     cfg = parse_config(raw_config(tmp_path))
     state = build_state(cfg, transport=fake_net.transport)
     local = create_app(state=state, surface="local", port=PORTS["local"])
-    ui = create_app(state=state, surface="public-ui")
-    api = create_app(state=state, surface="public-api")
-    apps = {f"127.0.0.1:{PORTS['local']}": local, f"127.0.0.1:{PORTS['public_ui']}": ui,
-            f"127.0.0.1:{PORTS['public_api']}": api, UI_HOST: ui, API_HOST: api}
+    api = create_app(state=state, surface="public")
+    apps = {f"127.0.0.1:{PORTS['local']}": local, f"127.0.0.1:{PORTS['public']}": api,
+            API_HOST: api}
     transport = AppsTransport(apps)
     http = httpx.Client(transport=transport, follow_redirects=False)
     yield cfg, state, http, transport
@@ -105,13 +102,10 @@ def test_clean_node_passes_everything(node):
     report = audit.exposure(cfg, state.store, http=http, net=running())
     checks = by_id(report)
     assert report.ok, report.render()
-    for cid in ("listen.18781.192.168.0.10", "listen.18780.192.168.0.10",
-                "listen.18782.192.168.0.10", "backend.11434.192.168.0.10",
-                "config.tunnel-targets", "local.api.root", "local.api.wrong-gate",
-                "local.api.no-key", "local.api.fake-key", "local.api.e2e-garbage",
-                "local.api.no-console", "local.ui.no-v1", "local.ui.no-worker",
-                "local.ui.admin-read", "local.ui.admin-config", "local.ui.admin-write",
-                "local.ui.llm-backend"):
+    for cid in ("listen.18781.192.168.0.10", "listen.18782.192.168.0.10",
+                "backend.11434.192.168.0.10", "config.tunnel-targets", "local.api.root",
+                "local.api.wrong-gate", "local.api.no-key", "local.api.fake-key",
+                "local.api.e2e-garbage", "local.api.no-admin", "local.api.no-admin-root"):
         assert checks[cid].status == audit.PASS, (cid, checks[cid])
     # only loopback HTTP; the tunnels are not touched without --public
     assert {r.url.host for r in transport.seen} == {"127.0.0.1"}
@@ -120,7 +114,7 @@ def test_clean_node_passes_everything(node):
 
 def test_entrance_on_the_lan_fails(node):
     cfg, state, http, _ = node
-    net = running(("192.168.0.10", PORTS["public_api"]))
+    net = running(("192.168.0.10", PORTS["public"]))
     report = audit.exposure(cfg, state.store, http=http, net=net)
     assert not report.ok
     assert by_id(report)["listen.18782.192.168.0.10"].status == audit.FAIL
@@ -143,7 +137,7 @@ def test_only_connect_attempts_on_lan_addresses(node):
 
 def test_tunnel_pointing_at_the_console_fails(tmp_path):
     raw = raw_config(tmp_path)
-    raw["listeners"] = {"local": 18781, "public_ui": 18780, "public_api": 11434}  # = backend port
+    raw["listeners"] = {"local": 18781, "public": 11434}  # = backend port
     cfg = parse_config(raw)
     report = audit.Report("exposure")
     audit.check_config(report, cfg)
@@ -166,16 +160,16 @@ def test_public_probes_go_through_the_tunnel_hosts(node):
     assert report.ok, report.render()
     checks = by_id(report)
     assert checks["public.api.no-key"].status == audit.PASS
-    assert checks["public.ui.admin-write"].status == audit.PASS
-    assert {API_HOST, UI_HOST} <= {r.url.host for r in transport.seen}
+    assert checks["public.api.no-admin"].status == audit.PASS
+    assert API_HOST in {r.url.host for r in transport.seen}
 
 
 def test_public_without_tunnel_is_skipped(tmp_path, fake_net):
     raw = raw_config(tmp_path)
-    raw.pop("tunnels")
+    raw.pop("tunnel")
     cfg = parse_config(raw)
     report = audit.Report("x")
-    assert audit.public_bases(cfg, None) == {"ui": "", "api": ""}
+    assert audit.public_bases(cfg, None) == {"api": ""}
     report = audit.exposure(cfg, None, http=httpx.Client(transport=httpx.MockTransport(
         lambda r: httpx.Response(404))), net=FakeNet(), public=True)
     assert by_id(report)["public.urls"].status == audit.SKIP
@@ -204,7 +198,7 @@ def test_with_key_checks_and_always_revokes(node):
     assert checks["key.plain-refused"].status == audit.PASS
     assert checks["key.unsigned-refused"].status == audit.PASS
     assert checks["key.revoked"].status == audit.PASS
-    keys = [k for k in state.store.list_guest_keys() if k.label == audit.AUDIT_LABEL]
+    keys = [k for k in state.store.list_api_keys(include_revoked=True) if k.name == audit.AUDIT_LABEL]
     assert len(keys) == 1 and keys[0].revoked_at is not None
     assert keys[0].encryption == "required" and keys[0].expires_at <= time.time() + 700
 
@@ -219,7 +213,7 @@ def test_with_key_revokes_even_when_a_probe_crashes(node):
     with pytest.raises(RuntimeError):
         audit.check_with_key(audit.Report("x"), http, state.store, "http://127.0.0.1:18782",
                              audit.read_gate(cfg, state.store))
-    keys = [k for k in state.store.list_guest_keys() if k.label == audit.AUDIT_LABEL]
+    keys = [k for k in state.store.list_api_keys(include_revoked=True) if k.name == audit.AUDIT_LABEL]
     assert keys and all(k.revoked_at is not None for k in keys)
 
 
@@ -304,7 +298,7 @@ def test_canary_passes_and_never_sends_the_marker_in_clear(canary_env, tmp_path)
     assert checks["canary.sent"].status == audit.PASS and gw.polls == 1
     assert checks["canary.found"].status == audit.PASS
     assert gw.bodies and all(b"TESTMARKER" not in b for b in gw.bodies)  # sealed
-    keys = [k for k in state.store.list_guest_keys() if k.label == audit.AUDIT_LABEL]
+    keys = [k for k in state.store.list_api_keys(include_revoked=True) if k.name == audit.AUDIT_LABEL]
     assert keys and all(k.revoked_at is not None for k in keys)
 
 
@@ -326,7 +320,7 @@ def test_canary_without_matching_worker_fails_and_revokes(canary_env):
                           fingerprint="not-this-one", sleep=lambda s: None)
     assert by_id(report)["canary.worker"].status == audit.FAIL
     assert not gw.bodies
-    keys = [k for k in state.store.list_guest_keys() if k.label == audit.AUDIT_LABEL]
+    keys = [k for k in state.store.list_api_keys(include_revoked=True) if k.name == audit.AUDIT_LABEL]
     assert keys and all(k.revoked_at is not None for k in keys)
 
 

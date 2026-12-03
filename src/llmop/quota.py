@@ -1,283 +1,287 @@
-"""Quota enforcement.
+"""Per-key limits and cooldown (v0.4).
 
-Token / daily-request limits are counted from the ``usage_events`` table (so they
-survive restarts). Requests-per-minute and concurrency are counted in memory.
+Every API key has a tier (``limits.tiers`` in config.yaml, built-in defaults in
+:func:`llmop.config.default_tiers`) and may carry custom limits that override single
+values of its tier. The effective limits (:class:`~llmop.config.TierLimits`):
 
-Enforcement is "soft" like LiteLLM/OpenRouter: we check before the call, clamp the
-request's ``max_tokens`` to what is left, and charge the real usage afterwards. One
-request can therefore overshoot by at most its own size.
+* ``input_tokens_per_window`` / ``output_tokens_per_window`` / ``requests_per_window``:
+  counted over a **rolling** window (``limits.window_hours``, default 5 h) from the
+  ``usage_events`` table, so they survive restarts. Usage older than the window - or
+  older than the key's ``usage_reset_at`` (admin "reset usage") - does not count.
+* ``requests_per_minute``: rolling 60 s, counted in memory.
+* ``max_concurrent``: running requests of the key, enforced by the scheduler (the
+  lease carries the number); ``priority`` picks the key's place in the queue.
+* ``max_output_tokens``: ``max_tokens`` of one request is clamped to it.
 
-Day/month boundaries use the server's local time zone.
+Enforcement is "soft" (like OpenAI / LiteLLM): the check happens before the call and
+the real usage is recorded afterwards, so one request can overshoot by its own size.
+When a limit is reached the key is in **cooldown**: requests get 429 with
+``Retry-After`` = the seconds until enough old usage leaves the window (rolling
+windows have no fixed reset time; :meth:`QuotaManager.status` reports it).
 
-v0.2 (TIERS_AND_USAGE_RULES.md): when a :class:`llmop.usage.UsageManager` is given
-(``tables=``), :meth:`QuotaManager.acquire` also judges the caller by tier and the two
-usage tables (1.5-hour bucket, weekly table / GUEST budget). VIP II / III are never
-blocked by the tables. Charging the tables after a request is
-:meth:`UsageManager.charge` (or :meth:`QuotaManager.settle`).
-
-Legacy ``default_quota`` with tables (R-04): only limits that are written in the
-config apply (``requests_per_minute`` is the documented safety cap). In particular the
-v0.1 built-in ``max_concurrent`` of 2 does NOT apply: concurrency is the scheduler's
-job (tiers' ``max_concurrent``, VIP III = 3), and a request waiting in the queue is
-not "running". Without tables (v0.1) the built-in default of 2 still applies.
+``key=None`` is the admin on the key-less local ``/v1``: never limited.
 """
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from collections import defaultdict, deque
 from dataclasses import dataclass
-from datetime import datetime
+from typing import Any, Callable
 
-from .config import Account
+from .config import Config, ConfigError, TierLimits, parse_tier_limits
 from .store import ApiKey, Store
-from .usage import UsageManager
 
-
-LEGACY_MAX_CONCURRENT = 2  # v0.1 default when no usage tables are wired
+#: scheduler tier names in priority order (llmop.scheduler.TIERS without "low")
+QUEUE_TIERS = ("vip3", "vip2", "vip1", "normal", "guest")
+LOCAL_SUBJECT = "local"  # usage_events.username / scheduler identity of key-less requests
 
 
 class QuotaDenied(Exception):
-    """``code`` follows OpenAI: ``rate_limit_exceeded`` (retry later) or
-    ``insufficient_quota`` (wait for the next day/month or ask the admin)."""
+    """``code``: ``rate_limit_exceeded`` (requests per minute / per window) or
+    ``tokens_limit_exceeded`` (input or output tokens per window), or
+    ``key_disabled``. ``reason`` names the limit that was hit."""
 
     def __init__(self, code: str, message: str, retry_after: int | None = None,
-                 status: int = 429):
+                 status: int = 429, reason: str = ""):
         super().__init__(message)
         self.code = code
         self.message = message
         self.retry_after = retry_after
-        # 401 for a dead GUEST key (key_exhausted / key_expired / key_revoked), else 429.
         self.status = status
-
-
-def day_start(now: float | None = None) -> float:
-    dt = datetime.fromtimestamp(now if now is not None else time.time()).astimezone()
-    return dt.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
-
-
-def month_start(now: float | None = None) -> float:
-    dt = datetime.fromtimestamp(now if now is not None else time.time()).astimezone()
-    return dt.replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp()
-
-
-def utc_offset_seconds() -> int:
-    off = datetime.now().astimezone().utcoffset()
-    return int(off.total_seconds()) if off else 0
+        self.reason = reason
 
 
 @dataclass
 class Lease:
-    """Granted permission to run one request. Always call :meth:`release`."""
+    """What a request may do; :meth:`release` exactly once when it is over."""
 
-    username: str
-    max_tokens: int | None  # cap for the request's max_tokens (None = no cap)
-    _mgr: "QuotaManager"
-    _released: bool = False
-    # Filled when usage tables are in use (else None): configured tier, the tier the
-    # scheduler should queue under (vip3..guest or "low"), NORMAL/LOW, table subject.
-    tier: str | None = None
-    queue_tier: str | None = None
-    state: str | None = None
-    subject: str | None = None
-    # The account's own running limit for the scheduler (tier value or the account's
-    # override, R-03); None without tables.
-    max_concurrent: int | None = None
-    _inflight_key: str | None = None
+    subject: str
+    max_tokens: int | None = None  # cap for max_tokens (None = no cap)
+    max_concurrent: int | None = None  # per-key running limit for the scheduler
+    queue_tier: str = "normal"
+    _release: Callable[[], None] | None = None
 
     def release(self) -> None:
-        if not self._released:
-            self._released = True
-            self._mgr._release(self._inflight_key or self.username)
+        fn, self._release = self._release, None
+        if fn is not None:
+            fn()
+
+
+def queue_tier(priority: int) -> str:
+    """Priority 1..5 -> the scheduler's tier names (1 = served first)."""
+    idx = min(max(int(priority or 3), 1), len(QUEUE_TIERS)) - 1
+    return QUEUE_TIERS[idx]
+
+
+def effective_limits(cfg: Config, key: ApiKey | None) -> TierLimits:
+    """The key's tier with its custom limits applied (``key=None``: unlimited)."""
+    if key is None:
+        return TierLimits(priority=1)
+    base = cfg.tier(key.tier)
+    if key.limits:
+        try:
+            return parse_tier_limits(key.limits, "limits", base)
+        except ConfigError:
+            return base
+    return base
+
+
+def subject_of(key: ApiKey | None) -> str:
+    return key.id if key is not None else LOCAL_SUBJECT
+
+
+def _meter(used: int, limit: int) -> dict:
+    return {"used": int(used), "limit": int(limit),
+            "remaining": None if not limit else max(0, int(limit) - int(used))}
 
 
 class QuotaManager:
-    def __init__(self, store: Store, clock=time.time, tables: UsageManager | None = None):
+    """``config`` is a :class:`Config`, a callable returning the current one, or a
+    :class:`~llmop.config.ConfigHolder` (whose ``get`` is used)."""
+
+    def __init__(self, store: Store, config: Any, *, clock: Callable[[], float] = time.time):
         self.store = store
-        self.clock = clock
-        self.tables = tables
+        if isinstance(config, Config):
+            self._config = lambda: config
+        else:
+            self._config = config.get if hasattr(config, "get") else config
+        self._clock = clock
         self._lock = threading.Lock()
-        self._inflight: dict[str, int] = defaultdict(int)
-        self._recent: dict[str, deque] = defaultdict(deque)  # request timestamps (60 s window)
+        self._minute: dict[str, deque] = defaultdict(deque)
+        self._running: dict[str, int] = defaultdict(int)
 
-    # ------------------------------------------------------------ helpers
-    def legacy_max_concurrent(self, q) -> int:
-        """The v0.1 per-account concurrency cap: what the config says, else 2 without
-        usage tables and none (0) with them (the scheduler limits concurrency)."""
-        if q.max_concurrent is None:
-            return 0 if self.tables is not None else LEGACY_MAX_CONCURRENT
-        return int(q.max_concurrent or 0)
+    @property
+    def config(self) -> Config:
+        return self._config()
 
-    def _rpm_window(self, username: str, now: float) -> deque:
-        q = self._recent[username]
-        while q and q[0] <= now - 60:
-            q.popleft()
-        return q
+    # ------------------------------------------------------------ evaluation
+    def _window_since(self, key: ApiKey, now: float) -> float:
+        since = now - self.config.limits.window_seconds
+        if key.usage_reset_at:
+            since = max(since, float(key.usage_reset_at))
+        return since
 
-    def usage(self, account: Account) -> dict:
-        """Current counters and limits, for the dashboard and response headers."""
-        now = self.clock()
-        q = account.quota
-        u = account.username
-        today = self.store.tokens_since(u, day_start(now))
-        month = self.store.tokens_since(u, month_start(now))
-        req_today = self.store.requests_since(u, day_start(now))
+    def _evaluate(self, key: ApiKey, limits: TierLimits, now: float) -> dict:
+        """Usage and cooldown of ``key`` at ``now`` (no side effects)."""
+        window = self.config.limits.window_seconds
+        since = self._window_since(key, now)
+        events = self.store.key_events(key.id, since)
+        used_in = sum(e[1] for e in events)
+        used_out = sum(e[2] for e in events)
         with self._lock:
-            rpm_used = len(self._rpm_window(u, now))
-            inflight = self._inflight.get(u, 0)
+            minute = self._minute.get(key.id) or deque()
+            recent = [t for t in minute if t > now - 60]
+            running = self._running.get(key.id, 0)
+
+        blocks: list[tuple[str, float]] = []  # (reason, seconds until it lifts)
+
+        def tokens_wait(limit: int, index: int) -> float | None:
+            used = sum(e[index] for e in events)
+            if not limit or used < limit:
+                return None
+            for ts, *vals in events:  # oldest first: when enough has left the window
+                used -= vals[index - 1]
+                if used < limit:
+                    return max(0.0, ts + window - now)
+            return 0.0
+
+        for reason, limit, idx in (("input_tokens", limits.input_tokens_per_window, 1),
+                                   ("output_tokens", limits.output_tokens_per_window, 2)):
+            wait = tokens_wait(limit, idx)
+            if wait is not None:
+                blocks.append((reason, wait))
+        rpw = limits.requests_per_window
+        if rpw and len(events) >= rpw:
+            ts = events[len(events) - rpw][0]
+            blocks.append(("requests_per_window", max(0.0, ts + window - now)))
+        rpm = limits.requests_per_minute
+        if rpm and len(recent) >= rpm:
+            blocks.append(("requests_per_minute", max(0.0, recent[len(recent) - rpm] + 60 - now)))
+
+        cooldown = {"active": False, "reason": None, "retry_after": 0, "until": None}
+        if blocks:
+            reason, wait = max(blocks, key=lambda b: b[1])
+            secs = max(1, math.ceil(wait))
+            cooldown = {"active": True, "reason": reason, "retry_after": secs,
+                        "until": round(now + secs, 3)}
+        oldest = events[0][0] if events else None
         return {
-            "tokens_today": today,
-            "tokens_month": month,
-            "requests_today": req_today,
-            "requests_last_minute": rpm_used,
-            "in_flight": inflight,
-            "limits": {
-                "tokens_per_day": q.tokens_per_day,
-                "tokens_per_month": q.tokens_per_month,
-                "requests_per_minute": q.requests_per_minute,
-                "requests_per_day": q.requests_per_day,
-                "max_concurrent": self.legacy_max_concurrent(q),
-                "max_tokens_per_request": q.max_tokens_per_request,
+            "limits": limits.as_dict(),
+            "window": {"seconds": window, "since": round(since, 3)},
+            "usage": {
+                "input_tokens": _meter(used_in, limits.input_tokens_per_window),
+                "output_tokens": _meter(used_out, limits.output_tokens_per_window),
+                "requests": _meter(len(events), limits.requests_per_window),
+                "requests_last_minute": _meter(len(recent), rpm),
             },
-            "remaining": {
-                "tokens_today": None if not q.tokens_per_day else max(0, q.tokens_per_day - today),
-                "tokens_month": None if not q.tokens_per_month else max(0, q.tokens_per_month - month),
-                "requests_today": None if not q.requests_per_day else max(0, q.requests_per_day - req_today),
-                "requests_minute": None if not q.requests_per_minute else max(0, q.requests_per_minute - rpm_used),
-            },
-            "resets": {
-                "day": day_start(now) + 86400,
-                "month": _next_month(now),
-            },
+            "running": running,
+            "cooldown": cooldown,
+            # rolling window: the oldest counted request leaves the window at this time
+            "next_release_at": None if oldest is None else round(oldest + window, 3),
         }
 
-    # ------------------------------------------------------------ main API
-    def acquire(self, account: Account | None, key: ApiKey | None = None) -> Lease:
-        """Check every limit and reserve a concurrency slot. Raises :class:`QuotaDenied`.
+    # ------------------------------------------------------------ public API
+    def limits(self, key: ApiKey | None) -> TierLimits:
+        return effective_limits(self.config, key)
 
-        ``key`` is the API key used (optional); a GUEST key may come with
-        ``account=None`` and is then judged by its own tables only."""
-        adm = None
-        if self.tables is not None:
-            adm = self.tables.check(account, key)
-            if not adm.allowed:
-                raise QuotaDenied(adm.code, adm.message, retry_after=adm.retry_after,
-                                  status=adm.status)
-        if account is None:
-            if adm is None:
-                raise QuotaDenied("invalid_api_key", "No account for this key.", status=401)
-            return self._guest_lease(adm)
-        if account.disabled:
-            raise QuotaDenied("account_disabled", "This account is disabled.")
-        q = account.quota
-        u = account.username
-        now = self.clock()
+    def status(self, key: ApiKey | None) -> dict:
+        """Usage, limits and cooldown of ``key`` (the shape is documented in
+        docs/ADMIN_API.md, "KeyUsage"). ``key=None``: the unlimited local admin."""
+        cfg = self.config
+        now = self._clock()
+        if key is None:
+            unlimited = TierLimits(priority=1)
+            return {"tier": None, "custom_limits": False, "limits": unlimited.as_dict(),
+                    "window": {"seconds": cfg.limits.window_seconds, "since": None},
+                    "usage": None, "running": self._running.get(LOCAL_SUBJECT, 0),
+                    "cooldown": {"active": False, "reason": None, "retry_after": 0,
+                                 "until": None},
+                    "next_release_at": None}
+        out = {"tier": cfg.tier_name(key.tier), "custom_limits": bool(key.limits)}
+        out.update(self._evaluate(key, self.limits(key), now))
+        return out
 
-        # DB-backed limits first (no lock needed; soft enforcement).
-        remaining_tokens: list[int] = []
-        if q.tokens_per_day:
-            used = self.store.tokens_since(u, day_start(now))
-            if used >= q.tokens_per_day:
-                raise QuotaDenied(
-                    "insufficient_quota",
-                    f"Daily token quota used up ({used}/{q.tokens_per_day}). Resets at local midnight.",
-                    retry_after=max(1, int(day_start(now) + 86400 - now)),
-                )
-            remaining_tokens.append(q.tokens_per_day - used)
-        if q.tokens_per_month:
-            used = self.store.tokens_since(u, month_start(now))
-            if used >= q.tokens_per_month:
-                raise QuotaDenied(
-                    "insufficient_quota",
-                    f"Monthly token quota used up ({used}/{q.tokens_per_month}).",
-                    retry_after=max(1, int(_next_month(now) - now)),
-                )
-            remaining_tokens.append(q.tokens_per_month - used)
-        if q.requests_per_day:
-            n = self.store.requests_since(u, day_start(now))
-            if n >= q.requests_per_day:
-                raise QuotaDenied(
-                    "insufficient_quota",
-                    f"Daily request quota used up ({n}/{q.requests_per_day}).",
-                    retry_after=max(1, int(day_start(now) + 86400 - now)),
-                )
-
+    def acquire(self, key: ApiKey | None) -> Lease:
+        """Check the key's limits; on success count the request and return a lease.
+        Raises :class:`QuotaDenied`."""
+        if key is not None and key.disabled:
+            raise QuotaDenied("key_disabled", "This API key is disabled.", status=403)
+        limits = self.limits(key)
+        subject = subject_of(key)
+        if key is not None:
+            now = self._clock()
+            ev = self._evaluate(key, limits, now)
+            cd = ev["cooldown"]
+            if cd["active"]:
+                raise QuotaDenied(*_denial(cd["reason"], cd["retry_after"]),
+                                  retry_after=cd["retry_after"], reason=cd["reason"])
         with self._lock:
-            window = self._rpm_window(u, now)
-            if q.requests_per_minute and len(window) >= q.requests_per_minute:
-                retry = max(1, int(window[0] + 60 - now) + 1)
-                raise QuotaDenied(
-                    "rate_limit_exceeded",
-                    f"Too many requests: limit is {q.requests_per_minute} per minute.",
-                    retry_after=retry,
-                )
-            max_concurrent = self.legacy_max_concurrent(q)
-            if max_concurrent and self._inflight[u] >= max_concurrent:
-                raise QuotaDenied(
-                    "rate_limit_exceeded",
-                    f"Too many requests at the same time: limit is {max_concurrent}.",
-                    retry_after=2,
-                )
-            window.append(now)
-            self._inflight[u] += 1
+            if key is not None:
+                dq = self._minute[subject]
+                now = self._clock()
+                while dq and dq[0] <= now - 60:
+                    dq.popleft()
+                dq.append(now)
+            self._running[subject] += 1
 
-        cap = None
-        if q.max_tokens_per_request:
-            remaining_tokens.append(q.max_tokens_per_request)
-        if remaining_tokens:
-            cap = max(1, min(remaining_tokens))
-        lease = Lease(username=u, max_tokens=cap, _mgr=self)
-        if adm is not None:
-            lease.tier, lease.queue_tier = adm.tier, adm.queue_tier
-            lease.state, lease.subject = adm.state, adm.subject
-            lease.max_concurrent = adm.max_concurrent
-        return lease
+        def release() -> None:
+            with self._lock:
+                self._running[subject] = max(0, self._running[subject] - 1)
 
-    def _guest_lease(self, adm) -> Lease:
-        with self._lock:
-            if self._inflight[adm.subject] >= adm.max_concurrent:
-                raise QuotaDenied(
-                    "rate_limit_exceeded",
-                    f"Too many requests at the same time: limit is {adm.max_concurrent}.",
-                    retry_after=2,
-                )
-            self._inflight[adm.subject] += 1
-        return Lease(username="", max_tokens=None, _mgr=self, tier=adm.tier,
-                     queue_tier=adm.queue_tier, state=adm.state, subject=adm.subject,
-                     max_concurrent=adm.max_concurrent, _inflight_key=adm.subject)
+        return Lease(subject=subject,
+                     max_tokens=limits.max_output_tokens or None,
+                     max_concurrent=limits.max_concurrent or None,
+                     queue_tier=queue_tier(limits.priority), _release=release)
 
-    def settle(self, tokens: int, account: Account | None, key: ApiKey | None = None) -> dict | None:
-        """Charge a finished request to the usage tables (no-op without tables)."""
-        if self.tables is None:
-            return None
-        return self.tables.charge(tokens, account, key)
-
-    def _release(self, username: str) -> None:
-        with self._lock:
-            if self._inflight.get(username, 0) > 0:
-                self._inflight[username] -= 1
-
-    def headers(self, account: Account) -> dict[str, str]:
-        """OpenAI-style ``x-ratelimit-*`` headers (only for limits that are set)."""
-        info = self.usage(account)
-        lim, rem = info["limits"], info["remaining"]
+    def headers(self, key: ApiKey | None) -> dict[str, str]:
+        """OpenAI-style ``x-ratelimit-*`` headers (only for limits that exist)."""
+        if key is None:
+            return {}
+        st = self.status(key)
         h: dict[str, str] = {}
-        if lim["requests_per_minute"]:
-            h["x-ratelimit-limit-requests"] = str(lim["requests_per_minute"])
-            h["x-ratelimit-remaining-requests"] = str(rem["requests_minute"])
-            h["x-ratelimit-reset-requests"] = "60s"
-        if lim["tokens_per_day"]:
-            h["x-ratelimit-limit-tokens"] = str(lim["tokens_per_day"])
-            h["x-ratelimit-remaining-tokens"] = str(rem["tokens_today"])
-            h["x-ratelimit-reset-tokens"] = f"{max(0, int(info['resets']['day'] - self.clock()))}s"
+        rpm = st["usage"]["requests_last_minute"]
+        if rpm["limit"]:
+            h["x-ratelimit-limit-requests"] = str(rpm["limit"])
+            h["x-ratelimit-remaining-requests"] = str(rpm["remaining"])
+        tin = st["usage"]["input_tokens"]
+        if tin["limit"]:
+            h["x-ratelimit-limit-tokens"] = str(tin["limit"])
+            h["x-ratelimit-remaining-tokens"] = str(tin["remaining"])
+        if st["cooldown"]["active"]:
+            h["x-ratelimit-reset"] = f"{st['cooldown']['retry_after']}s"
         return h
 
+    def forget(self, key_id: str) -> None:
+        """Clear the in-memory per-minute counter of a key (admin "reset usage")."""
+        with self._lock:
+            self._minute.pop(key_id, None)
 
-def _next_month(now: float) -> float:
-    dt = datetime.fromtimestamp(now).astimezone()
-    if dt.month == 12:
-        nxt = dt.replace(year=dt.year + 1, month=1, day=1, hour=0, minute=0, second=0, microsecond=0)
-    else:
-        nxt = dt.replace(month=dt.month + 1, day=1, hour=0, minute=0, second=0, microsecond=0)
-    return nxt.timestamp()
+
+def _denial(reason: str, retry_after: int) -> tuple[str, str]:
+    wait = f"retry in ~{retry_after}s"
+    if reason == "input_tokens":
+        return ("tokens_limit_exceeded",
+                f"This key used its input-token limit for the current window; {wait}.")
+    if reason == "output_tokens":
+        return ("tokens_limit_exceeded",
+                f"This key used its output-token limit for the current window; {wait}.")
+    if reason == "requests_per_window":
+        return ("rate_limit_exceeded",
+                f"This key used its request limit for the current window; {wait}.")
+    return ("rate_limit_exceeded", f"Too many requests per minute for this key; {wait}.")
+
+
+def custom_limits(data: Any) -> dict | None:
+    """Validate a key's custom limits (a mapping of TierLimits keys); returns the
+    cleaned dict, or None for "use the tier". Raises :class:`ConfigError`."""
+    if data in (None, {}):
+        return None
+    parsed = parse_tier_limits(data, "limits")
+    return {k: getattr(parsed, k) for k in data}
+
+
+__all__ = ["QuotaDenied", "QuotaManager", "Lease", "effective_limits", "custom_limits",
+           "queue_tier", "subject_of", "LOCAL_SUBJECT"]

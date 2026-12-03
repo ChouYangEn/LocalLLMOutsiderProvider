@@ -1,4 +1,4 @@
-"""``llmop client`` 的 SDK 子指令：enroll、add-plain、profiles、set-link、pin、unpin、self-check、revoke、forget。
+"""``llmop client`` 的 SDK 子指令：prepare、add、add-plain、profiles、set-link、pin、unpin、self-check、forget。
 
 密碼與 API key 只從終端機提示輸入（getpass，不回顯），不收命令列參數，免得留在 shell 歷史與程序清單裡。
 """
@@ -10,10 +10,10 @@ import getpass
 import sys
 
 from . import profiles as store
-from .client import Client, add_plain, enroll
+from .client import Client, add_key, add_plain, prepare_key
 from .errors import SdkError
 
-COMMANDS = ("enroll", "add-plain", "profiles", "set-link", "pin", "unpin", "self-check", "revoke", "forget")
+COMMANDS = ("prepare", "add", "add-plain", "profiles", "set-link", "pin", "unpin", "self-check", "forget")
 
 
 def _profile_arg(p: argparse.ArgumentParser) -> None:
@@ -21,18 +21,17 @@ def _profile_arg(p: argparse.ArgumentParser) -> None:
 
 
 def add_commands(sub: argparse._SubParsersAction) -> None:
-    p = sub.add_parser("enroll", help="用帳號密碼建 key＋上傳公鑰＋核對並釘選 worker 指紋，建好設定檔（密碼會提示輸入）")
-    p.add_argument("--account-url", required=True, help="帳號網站網址（https://…）")
-    p.add_argument("--user", required=True, help="帳號名稱")
-    p.add_argument("--fingerprint", help="worker 指紋（22 字元 key_id，向服務提供者用另一個管道拿）")
+    p = sub.add_parser("prepare", help="step 1 of an encrypted profile: make this computer's signing key "
+                       "and print the public key to send to the owner")
     _profile_arg(p)
-    p.add_argument("--encryption", choices=("required", "optional"), default="required",
-                   help="required＝只能加密使用（預設）；optional＝也可以明文")
-    p.add_argument("--api-link", help="API 連結（不給就用帳號網站顯示的目前連結）")
-    p.add_argument("--key-name", default="", help="這把 key 在網站上的名稱")
-    p.add_argument("--expires-days", type=int, help="幾天後過期（不給＝不過期）")
-    p.add_argument("--replace-key-id", help="先撤銷這把舊 key 再建（帳號的 key 數到上限時用）")
-    p.add_argument("--test", action="store_true", help="建好後送一句測試")
+
+    p = sub.add_parser("add", help="step 2: save the API key the owner created (key is asked, hidden), "
+                       "check and pin the worker fingerprint")
+    p.add_argument("--api-link", required=True, help="API link (https://…/<secret path>)")
+    p.add_argument("--fingerprint", help="worker fingerprint (22-character key_id, from the owner)")
+    p.add_argument("--encryption", choices=("required", "optional"), default="required")
+    p.add_argument("--test", action="store_true", help="send one test request afterwards")
+    _profile_arg(p)
 
     p = sub.add_parser("add-plain", help="只有一把 key（例如 GUEST key）：建一個明文設定檔（key 會提示輸入）")
     p.add_argument("--api-link", required=True, help="API 連結（https://…/<秘密路徑>）")
@@ -56,9 +55,6 @@ def add_commands(sub: argparse._SubParsersAction) -> None:
 
     p = sub.add_parser("self-check", help="檢查設定檔：檔案權限、連結、key、明文與沒簽章的請求是否被拒")
     p.add_argument("--fix", action="store_true", help="先把檔案權限重新收緊")
-    _profile_arg(p)
-
-    p = sub.add_parser("revoke", help="在伺服器撤銷這個設定檔的 key（密碼會提示輸入）")
     _profile_arg(p)
 
     p = sub.add_parser("forget", help="刪掉這台電腦上的設定檔（不撤銷伺服器上的 key）")
@@ -96,7 +92,7 @@ def _run(cmd: str, args: argparse.Namespace) -> int:
     if cmd == "profiles":
         names = store.list_profiles()
         if not names:
-            print("還沒有任何設定檔。用 llmop client enroll 或 llmop client add-plain 建立。")
+            print("No profiles yet. Make one with llmop client prepare + llmop client add, or llmop client add-plain.")
             return 0
         for name in names:
             try:
@@ -107,21 +103,25 @@ def _run(cmd: str, args: argparse.Namespace) -> int:
                 print(f"{name}\t（讀不到：{exc.message}）")
         return 0
 
-    if cmd == "enroll":
-        password = _secret(f"{args.user} 的密碼：")
-        result = enroll(args.account_url, args.user, password, worker_fingerprint=args.fingerprint,
-                        profile=args.profile, encryption=args.encryption, key_name=args.key_name,
-                        expires_days=args.expires_days, replace_key_id=args.replace_key_id,
-                        api_link=args.api_link, test=args.test)
-        if result.sig_key_id:
-            print(("已在這台電腦建立簽章金鑰" if result.signing_key_created else "沿用這台電腦的簽章金鑰")
-                  + f"（sig_key_id {result.sig_key_id}；私鑰不會離開這台電腦）")
-        print(f"API key 已存在本機設定檔「{result.profile}」（{result.key_display}）")
+    if cmd == "prepare":
+        public_key, sig_key_id, created = prepare_key(args.profile)
+        print(("Created" if created else "Reusing") + f" the signing key of profile '{args.profile}' "
+              "(the private key never leaves this computer).")
+        print(f"public_key: {public_key}")
+        print(f"sig_key_id: {sig_key_id}")
+        print("Send the public_key to the owner; they create your API key with it (encryption: required).")
+        return 0
+
+    if cmd == "add":
+        key = _secret("API key (hidden): ")
+        result = add_key(args.api_link, key, profile=args.profile, worker_fingerprint=args.fingerprint,
+                         encryption=args.encryption, test=args.test)
+        print(f"Saved profile '{result.profile}' ({result.key_display})")
         if result.pinned:
-            print(f"伺服器指紋相符，已釘選：{', '.join(result.pinned)}")
-        print(f"傳輸方式：{result.transport}　狀態：{result.status}　API 連結：{result.api_link_display}")
+            print(f"Worker fingerprint matches; pinned: {', '.join(result.pinned)}")
+        print(f"transport: {result.transport}  status: {result.status}  API link: {result.api_link_display}")
         if result.test_reply is not None:
-            print(f"測試回覆：{result.test_reply}")
+            print(f"test reply: {result.test_reply}")
         return 0
 
     if cmd == "add-plain":
@@ -162,9 +162,4 @@ def _run(cmd: str, args: argparse.Namespace) -> int:
             for item, ok, note in results:
                 print(f"{_ok(ok)}  {item}{('　' + note) if note else ''}")
             return 0 if all(ok for _i, ok, _n in results) else 1
-        if cmd == "revoke":
-            password = _secret(f"{client.profile.username or '帳號'} 的密碼：")
-            client.revoke(password)
-            print(f"已在伺服器撤銷設定檔「{client.name}」的 key；本機設定檔標成 revoked（要刪檔用 forget）")
-            return 0
     return 2  # pragma: no cover

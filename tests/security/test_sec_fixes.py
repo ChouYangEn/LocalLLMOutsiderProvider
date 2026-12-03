@@ -24,13 +24,12 @@ from llmop.apilink import REMOTE_WORKER_REMINDER, ApiLink, worker_ws_url
 from llmop.app import build_state, make_scheduler, sync_scheduler
 from llmop.config import TunnelSettings, parse_config
 from llmop.node import Node, startup_warnings
-from llmop.quota import QuotaDenied, QuotaManager
+from llmop.quota import QuotaManager
 from llmop.scheduler import Scheduler
 from llmop.store import Store
 from llmop.tunnel import TunnelManager
-from llmop.usage import UsageManager
 
-from .conftest import CHAT, FAST_HASH, login, raw_config
+from .conftest import CHAT, FAST_HASH, raw_config
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -54,65 +53,46 @@ async def test_r03_ticket_override_wins_and_low_keeps_the_low_limit():
             await asyncio.gather(third, return_exceptions=True)
 
 
-def test_r03_lease_carries_the_accounts_own_max_concurrent():
-    cfg = parse_config({"accounts": {"bob": {"password_hash": FAST_HASH, "max_concurrent": 2},
-                                     "eve": {"password_hash": FAST_HASH}}})
+def _limits_cfg(**std):
+    base = {"requests_per_minute": 0, "max_concurrent": 0,
+            "input_tokens_per_window": 0, "output_tokens_per_window": 0}
+    return parse_config(raw_config(limits={"tiers": {"standard": {**base, **std}}}))
+
+
+def test_r03_lease_carries_the_keys_own_max_concurrent():
+    cfg = _limits_cfg(max_concurrent=1)
     store = Store(":memory:")
-    quota = QuotaManager(store, tables=UsageManager(store, cfg))
-    bob, eve = quota.acquire(cfg.accounts["bob"]), quota.acquire(cfg.accounts["eve"])
-    assert (bob.max_concurrent, eve.max_concurrent) == (2, 1)
-    bob.release()
-    eve.release()
+    quota = QuotaManager(store, cfg)
+    _, bob = store.create_api_key(name="bob", limits={"max_concurrent": 2})
+    _, eve = store.create_api_key(name="eve")
+    a, b = quota.acquire(bob), quota.acquire(eve)
+    assert (a.max_concurrent, b.max_concurrent) == (2, 1)
+    assert quota.acquire(None).max_concurrent in (None, 0)
+    a.release()
+    b.release()
 
 
 async def test_r03_direct_v1_passes_the_override_to_the_scheduler(fake_net):
-    cfg = parse_config(raw_config(accounts={
-        "bob": {"password_hash": FAST_HASH, "max_concurrent": 2},
-        "root": {"password_hash": FAST_HASH, "role": "admin"}}))
+    cfg = _limits_cfg(max_concurrent=1)
     state = build_state(cfg, store=Store(":memory:"), transport=fake_net.transport, scheduler=True)
+    _, bob = state.store.create_api_key(name="bob", limits={"max_concurrent": 2})
     fake_net.ollama.first_delay = 0.3
     try:
-        acc = state.config.accounts["bob"]
-        calls = [forward(state, "chat.completions", dict(CHAT), account=acc, key_id=None,
-                         zone="local") for _ in range(2)]
+        calls = [forward(state, "chat.completions", dict(CHAT), key=bob, zone="local")
+                 for _ in range(2)]
         results = await asyncio.gather(*calls)
         assert [r.status_code for r in results] == [200, 200]
-        assert fake_net.ollama.max_active == 2  # both ran at once (NORMAL alone = 1)
+        assert fake_net.ollama.max_active == 2  # both ran at once (the tier alone = 1)
     finally:
         await state.router.aclose()
 
 
-# --------------------------------------------------------------------------- R-04
-def test_r04_example_config_keeps_only_requests_per_minute():
-    raw = yaml.safe_load((ROOT / "config.example.yaml").read_text(encoding="utf-8"))
-    assert raw["default_quota"] == {"requests_per_minute": 20}
+def test_r04_example_config_has_agent_sized_tiers():
+    from llmop.config import load_config
 
-
-def test_r04_tables_ignore_the_v01_default_concurrency_but_v01_keeps_it():
-    cfg = parse_config({"accounts": {"amy": {"password_hash": FAST_HASH, "tier": "vip1"}}})
-    acc = cfg.accounts["amy"]
-    store = Store(":memory:")
-    tiered = QuotaManager(store, tables=UsageManager(store, cfg))
-    leases = [tiered.acquire(acc) for _ in range(5)]  # the scheduler limits concurrency
-    for lease in leases:
-        lease.release()
-    v01 = QuotaManager(store)  # no usage tables: the v0.1 default of 2 still applies
-    leases = [v01.acquire(acc), v01.acquire(acc)]
-    with pytest.raises(QuotaDenied, match="same time"):
-        v01.acquire(acc)
-    for lease in leases:
-        lease.release()
-
-
-def test_r04_an_explicit_legacy_cap_still_applies_with_tables():
-    cfg = parse_config({"default_quota": {"max_concurrent": 1},
-                        "accounts": {"amy": {"password_hash": FAST_HASH, "tier": "vip3"}}})
-    store = Store(":memory:")
-    quota = QuotaManager(store, tables=UsageManager(store, cfg))
-    lease = quota.acquire(cfg.accounts["amy"])
-    with pytest.raises(QuotaDenied):
-        quota.acquire(cfg.accounts["amy"])
-    lease.release()
+    cfg = load_config(ROOT / "config.example.yaml")
+    assert cfg.tier("standard").input_tokens_per_window >= 1_000_000
+    assert not cfg.warnings
 
 
 # --------------------------------------------------------------------------- R-08 / R-19
@@ -208,23 +188,6 @@ async def test_r19_gate_404_says_the_api_link_may_have_changed(aiohttp_server):
 
 
 # --------------------------------------------------------------------------- R-10
-async def test_r10_vip_keys_only_on_the_local_console(sec):
-    csrf = await login(sec.ui, "root")  # root is vip3
-    r = await sec.ui.post("/ui/api/keys", json={"name": "vip"}, headers={"X-CSRF-Token": csrf})
-    assert r.status_code == 403 and r.json()["error"]["code"] == "local_only"
-    csrf = await login(sec.ui, "alice")  # normal: still allowed on the account website
-    r = await sec.ui.post("/ui/api/keys", json={"name": "a"}, headers={"X-CSRF-Token": csrf})
-    assert r.status_code == 201
-    csrf = await login(sec.local, "root")
-    r = await sec.local.post("/ui/api/keys", json={"name": "vip"}, headers={"X-CSRF-Token": csrf})
-    assert r.status_code == 201, r.text
-
-
-def test_r10_readme_mentions_the_rule():
-    text = (ROOT / "README.md").read_text(encoding="utf-8")
-    assert "本機控制台" in text and "VIP 帳號的 API 金鑰" in text
-
-
 # --------------------------------------------------------------------------- R-11
 def test_r11_worker_init_points_at_the_local_listener(tmp_path, capsys):
     from llmop.worker import cli as worker_cli
@@ -262,13 +225,11 @@ async def test_r13_scheduler_follows_config_reload():
     waiting = asyncio.ensure_future(sched.slot("b", "vip3", "local").__aenter__())
     await asyncio.sleep(0.02)
     assert (sched.running, sched.waiting) == (1, 1)
-    new = parse_config({"queue": {"slots": 2, "max_length": 5},
-                        "tiers": {"normal": {"max_concurrent": 2}},
-                        "accounts": {"bob": {"password_hash": FAST_HASH, "max_concurrent": 3}}})
+    new = parse_config({"queue": {"slots": 2, "max_length": 5}})
     assert sync_scheduler(sched, new) is True
     await asyncio.wait_for(waiting, 1)  # the second slot opened at once
     assert (sched.slots, sched.max_length, sched.running) == (2, 5, 2)
-    assert sched.max_concurrent["normal"] == 2 and sched.account_max_concurrent["bob"] == 3
+    assert sched.max_concurrent["normal"] == 2  # every tier may use all slots
     assert first.ticket.state == "running"  # running requests untouched
     assert sync_scheduler(sched, new) is False  # same config: nothing to do
     await first.__aexit__(None, None, None)
@@ -281,12 +242,11 @@ async def test_r15_stream_cancelled_before_the_first_token_charges_the_prompt(fa
     cfg = parse_config(raw_config())
     state = build_state(cfg, store=Store(":memory:"), transport=fake_net.transport, scheduler=True)
     fake_net.ollama.first_delay = 5.0  # the backend is still reading the prompt
-    acc = state.config.accounts["alice"]
+    _, key = state.store.create_api_key(name="alice")
     body = {**CHAT, "stream": True,
             "messages": [{"role": "user", "content": "long prompt " * 200}]}
     try:
-        resp = await forward(state, "chat.completions", body, account=acc, key_id=None,
-                             zone="local")
+        resp = await forward(state, "chat.completions", body, key=key, zone="local")
 
         async def send(message):
             pass
@@ -300,11 +260,11 @@ async def test_r15_stream_cancelled_before_the_first_token_charges_the_prompt(fa
                     "path": "/"}, receive, send)
         await asyncio.sleep(0)
         assert time.monotonic() - started < 2
-        [row] = state.store.recent_usage("alice")
+        [row] = state.store.recent_usage(key_id=key.id)
         assert row["status"] == "cancelled" and row["usage_source"] == "estimate"
         assert row["prompt_tokens"] >= estimate_prompt_tokens("chat.completions", body) > 500
         assert row["completion_tokens"] == 0
-        assert state.usage.status(acc)["bucket"]["level"] < 80_000  # charged to the table
+        assert state.quota.status(key)["usage"]["input_tokens"]["used"] > 500  # counted
     finally:
         await state.router.aclose()
 
@@ -313,11 +273,8 @@ async def test_r15_stream_cancelled_before_the_first_token_charges_the_prompt(fa
 async def test_r17_public_health_has_no_version(sec):
     from llmop import __version__
 
-    assert (await sec.ui.get("/health")).json() == {"status": "ok"}
     assert (await sec.api.get("/health")).json() == {"status": "ok"}
     assert (await sec.local.get("/health")).json()["version"] == __version__
-    page = await sec.ui.get("/ui/login")
-    assert page.status_code == 200 and "?v=" in page.text and __version__ not in page.text
 
 
 # --------------------------------------------------------------------------- R-20

@@ -1,6 +1,7 @@
-"""What ``llmop serve`` prints at startup: the API link only masked (the secret path
-must not end up on the screen or in a log file), no local ``/v1`` line, and a hint
-to ``llmop tunnel show-api`` for the full link. All URLs here are fake."""
+"""What ``llmop serve`` prints at startup: the admin page and the local ``/v1`` (no
+secret there), the public API link only masked (the secret path must not end up on
+the screen or in a log file) with a hint to ``llmop tunnel show-api`` for the full
+link. All URLs here are fake."""
 
 from __future__ import annotations
 
@@ -13,10 +14,10 @@ import pytest
 from llmop import security
 from llmop.apilink import ApiLink, mask_api_link
 from llmop.app import build_state
-from llmop.config import TunnelSettings, parse_config
+from llmop.config import parse_config
 from llmop.node import Node
 from llmop.store import Store
-from llmop.tunnel import TunnelManager
+from llmop.tunnelctl import TunnelControl
 
 API_HOST = "https://api-host.example.test"
 HINT = "llmop tunnel show-api"
@@ -65,32 +66,31 @@ def test_masked_url_keeps_host_and_three_characters(link):
 
 
 # --------------------------------------------------------------------------- node banner
-def test_node_banner_masks_the_api_link_and_drops_the_local_api_line(link):
+def test_node_banner_shows_admin_and_local_api_but_never_the_gate(link):
     out: list[str] = []
     cfg = parse_config({})
-    state = SimpleNamespace(api_link=link, tunnels={})
+    state = SimpleNamespace(api_link=link, tunnel_ctl=None)
     Node(cfg, state=state, out=out.append)._banner()
     text = "\n".join(out)
-    _assert_masked(text, link)
-    assert "Local API" not in text
-    assert f"127.0.0.1:{cfg.listeners.local}/v1" not in text
-    # the general information stays
-    assert f"127.0.0.1:{cfg.listeners.local}/" in text  # Console
-    assert f"127.0.0.1:{cfg.listeners.public_ui}/" in text  # Accounts
+    assert link.gate not in text
+    assert f"127.0.0.1:{cfg.listeners.local}/   (this computer only)" in text  # admin page
+    assert f"127.0.0.1:{cfg.listeners.local}/v1   (API key optional)" in text
+    assert "Tunnel     : off" in text
     assert "Config" in text and "Stop" in text
 
 
-def test_node_api_tunnel_callback_prints_the_masked_link(link):
+def test_tunnel_url_callback_prints_the_masked_link(link):
     out: list[str] = []
     seen = {}
 
     def factory(settings, local_url, store=None, data_dir=None, **kw):
-        seen.update(kw)
+        seen.update(kw, local_url=local_url)
         return SimpleNamespace(**kw)
 
-    state = SimpleNamespace(api_link=link, tunnels={}, store=None)
-    node = Node(parse_config({}), state=state, out=out.append, tunnel_factory=factory)
-    node._make_tunnel("api", TunnelSettings(enabled=True))
+    cfg = parse_config({})
+    state = SimpleNamespace(api_link=link, store=None, config=cfg)
+    TunnelControl(state, factory, out.append)._make()
+    assert seen["local_url"].endswith(f":{cfg.listeners.public}")
     seen["on_url"](API_HOST)
     _assert_masked("\n".join(out), link)
 
@@ -118,10 +118,9 @@ async def test_started_node_never_prints_or_logs_the_gate(tmp_path, fake_net, ca
         "server": {"data_dir": str(tmp_path / "data"), "access_log": True},
         "backends": [{"name": "ollama", "type": "ollama", "base_url": "http://ollama.test:11434",
                       "max_concurrency": 1}],
-        "accounts": {"root": {"password_hash": fast, "role": "admin"}},
+        "admin": {"password_hash": fast},
         "model": "m",
-        "local_account": "root",
-        "listeners": {"local": _free_port(), "public_ui": _free_port(), "public_api": _free_port()},
+        "listeners": {"local": _free_port(), "public": _free_port()},
     })
     out: list[str] = []
     caplog.set_level(logging.DEBUG)
@@ -134,47 +133,5 @@ async def test_started_node_never_prints_or_logs_the_gate(tmp_path, fake_net, ca
         assert gate and gate not in text and gate not in caplog.text
         assert f"https://api-host.example.test/{gate[:3]}…/v1" in text
         assert HINT in text
-        assert f"127.0.0.1:{cfg.listeners.local}/v1" not in text
     finally:
         await node.stop()
-
-
-# --------------------------------------------------------------------------- v0.1 banner
-def test_single_listener_banner_has_no_local_api_line():
-    from llmop.cli import _make_banner
-
-    cfg = parse_config({})
-    local = "http://127.0.0.1:8780"
-    rows = _make_banner(cfg, local, None)
-    text = "\n".join(rows)
-    assert f"{local}/v1" not in text and "API base" not in text
-    assert f"  Local     : {local}/" in rows[4]  # the local console line stays
-    assert f"{local}/ui/login" in text  # and the login line
-    assert "Stop" in text
-
-
-# --------------------------------------------------------------------------- tunnel banners
-def _publish(tmp_path, name: str, url: str) -> str:
-    out: list[str] = []
-    mgr = TunnelManager(TunnelSettings(enabled=True), "http://127.0.0.1:8782", None, tmp_path,
-                        out=out.append, name=name)
-    mgr._publish(url)
-    return "\n".join(out)
-
-
-def test_node_ui_tunnel_banner_has_no_api_base(tmp_path):
-    text = _publish(tmp_path, "ui", "https://ui-host.example.test")
-    assert "https://ui-host.example.test/ui/login" in text
-    assert "/v1" not in text  # the account website does not serve the API
-
-
-def test_api_tunnel_banner_shows_only_the_host(tmp_path):
-    text = _publish(tmp_path, "api", "https://api-host.example.test")
-    assert "https://api-host.example.test" in text and HINT in text
-    assert "/v1" not in text
-
-
-def test_v01_tunnel_banner_keeps_its_api_base(tmp_path):
-    # v0.1 single listener: no secret path, /v1 is served on the tunnel host itself
-    text = _publish(tmp_path, "", "https://one-host.example.test")
-    assert "https://one-host.example.test/v1" in text

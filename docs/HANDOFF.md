@@ -1,5 +1,11 @@
 # 交接文件 — LocalLLMOutsiderProvider v0.2
 
+> **v0.4 核心重寫（分支 `core-rework`）**：單一管理員、沒有使用者帳號與帳號網站；一個啟動指令 `llmop serve`，
+> 本機入口（8781：管理頁、`/admin/api`、`/v1`）永遠開著，公開入口（8782）一律要 API key，通道只指向 8782、可在執行中開關
+> （管理頁、`llmop tunnel on|off`，選擇記在 kv `tunnel_enabled`）。每把 key 的上限（`limits.tiers`，5 小時滑動視窗，input／output 分開）
+> 與冷卻見 [ADMIN_API.md](ADMIN_API.md)。尚未做：Docker 檔案仍是舊的（`serve --host/--port` 已不存在）；
+> 沒有重發 worker 註冊權杖的端點；管理頁前端由另一個工作重寫。以下內容是 v0.2 的歷史紀錄。
+
 > 最後更新：2026-11-19（v0.2.0，本機分支 `dev`）。給接手的人（包含未來的自己）。
 > 使用方式看 [README](../README.md)；所有設計決策的唯一依據是 [合併計畫第 10 節「決策定案表」](plan/MERGE_PLAN.md)；
 > 本版範圍與分工是 [派工單](plan/DISPATCH.md)；等級與用量的規則與數字是 [TIERS_AND_USAGE_RULES.md](plan/TIERS_AND_USAGE_RULES.md)。

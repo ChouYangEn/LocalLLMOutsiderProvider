@@ -4,10 +4,10 @@
 原樣轉給 worker，不寫進紀錄或磁碟。
 
 與 B 的差異（DISPATCH T-5）：
-- API 金鑰與帳號用 A 的 store／config；沒有登記 ``sig_public_key`` 的金鑰一律拒絕。
-- 准入用 T-2 的 ``QuotaManager.acquire``（等級與兩個用量表）；不再預扣 max_tokens（D5：事後記帳）。
+- API 金鑰用 A 的 store；停用的 key 拒絕；沒有登記 ``sig_public_key`` 的金鑰一律拒絕。
+- 准入用 ``QuotaManager.acquire``（每把 key 的等級／自訂上限、滾動視窗）；事後記帳。
 - 派工用 T-3 的排程器（取代 ``8 × max_concurrency`` 與 ``max_inflight``）；``pending`` 回應帶 ``queue``。
-- worker 回報的用量寫進 ``usage_events``（``usage_source="worker"``）並結算到用量表。
+- worker 回報的用量寫進 ``usage_events``（``usage_source="worker"``），視窗用量從那裡算。
 """
 
 from __future__ import annotations
@@ -20,7 +20,6 @@ from typing import Any
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from llmop.auth import usage_username
 from llmop.crypto import verify_request
 from llmop.protocol import (
     HTTP_STATUS,
@@ -101,7 +100,7 @@ class SecureContext:
         if self._quota is None:
             from llmop.quota import QuotaManager
 
-            self._quota = QuotaManager(self.store, tables=getattr(self.state, "usage", None))
+            self._quota = QuotaManager(self.store, lambda: self.config)
         return self._quota
 
     @property
@@ -153,20 +152,16 @@ def job_response(job: Job) -> JSONResponse:
 
 
 def _authenticate(ctx: SecureContext, request: Request):
-    """回傳 (ApiKey, Account | None)。GUEST key 沒有帳號。"""
+    """回傳可用的 ApiKey（存在、未撤銷、未到期、未停用）。"""
     auth = request.headers.get("Authorization", "")
     if not auth.startswith(_BEARER):
         raise ProtocolError("unauthorized", "缺少 Authorization: Bearer 標頭")
     key = ctx.store.find_api_key(auth[len(_BEARER):].strip())
     if key is None:
         raise ProtocolError("unauthorized", "API 金鑰無效、已到期或已撤銷")
-    account = None
-    if key.username is not None:
-        cfg = ctx.config
-        account = cfg.account(key.username) if cfg is not None else None
-        if account is None or account.disabled:
-            raise ProtocolError("unauthorized", "這把 API 金鑰的帳號不存在或已停用")
-    return key, account
+    if key.disabled:
+        raise ProtocolError("unauthorized", "這把 API 金鑰已停用")
+    return key
 
 
 async def _read_body(request: Request) -> bytes:
@@ -200,20 +195,15 @@ def _peek_request_id(obj: object) -> str | None:
         return None
 
 
-def _queue_tier(lease: Any, key: Any, account: Any) -> str:
+def _queue_tier(lease: Any) -> str:
     from llmop.scheduler import TIERS
 
     tier = getattr(lease, "queue_tier", None)
-    if tier in TIERS:
-        return tier
-    if key.is_guest:
-        return "guest"
-    tier = getattr(account, "tier", None)
     return tier if tier in TIERS else "normal"
 
 
-def _settle(ctx: SecureContext, key: Any, account: Any, lease: Any):
-    """工作結束時呼叫：釋放租約；有轉送給 worker 的才記用量並結算到用量表。"""
+def _settle(ctx: SecureContext, key: Any, lease: Any):
+    """工作結束時呼叫：釋放租約；有轉送給 worker 的才記用量。"""
     from llmop.store import UsageEvent
 
     def settle(job: Job) -> None:
@@ -221,10 +211,8 @@ def _settle(ctx: SecureContext, key: Any, account: Any, lease: Any):
         if not job.relayed:
             return  # 排隊時就結束：不佔名額、不記用量（TIERS 11）
         prompt, completion = job.usage or (0, 0)
-        if job.code is None:
-            ctx.quota.settle(prompt + completion, account, key)
         ctx.store.record_usage(UsageEvent(
-            username=usage_username(account, key),  # GUEST: "guest:<key id>", as on /v1
+            username=key.id,  # same subject as the direct /v1
             endpoint=ENDPOINT,
             model=job.model,
             backend=job.worker_name or job.worker_id or "",
@@ -289,7 +277,7 @@ async def _chat(ctx: SecureContext, request: Request, trace: dict) -> JSONRespon
     single = _configured_model(ctx)
 
     # 2. API 金鑰（存在、未撤銷、未到期）與帳號。
-    key, account = _authenticate(ctx, request)
+    key = _authenticate(ctx, request)
     trace["api_key_id"] = key.id
 
     # 3. sig_key_id 與簽章。沒有登記簽章公鑰的金鑰一律拒絕。
@@ -309,20 +297,19 @@ async def _chat(ctx: SecureContext, request: Request, trace: dict) -> JSONRespon
     if single and not _same_model(header.model, single):
         raise ProtocolError("model_unavailable", f"這個服務只提供模型 {single}")
 
-    # 6. 准入：等級與兩個用量表（T-2）。
+    # 6. 准入：這把 key 的上限與冷卻。
     try:
-        lease = ctx.quota.acquire(account, key)
+        lease = ctx.quota.acquire(key)
     except QuotaDenied as exc:
-        code = "unauthorized" if exc.status == 401 else "quota_exceeded"
+        code = "unauthorized" if exc.status in (401, 403) else "quota_exceeded"
         raise Rejected(code, exc.message, exc.retry_after) from None
 
     # 7. 有一台線上 worker 公告了 key_id 且提供 model（排到名額時會再路由一次）。
     try:
         conn = hub.route(header.key_id, header.model)
         scheduler = ctx.scheduler
-        tier = _queue_tier(lease, key, account)
-        who = usage_username(account, key)  # same queue identity as the direct /v1
-        slot = scheduler.slot(who, tier, ZONE,  # R-03: the account's own limit
+        tier = _queue_tier(lease)
+        slot = scheduler.slot(key.id, tier, ZONE,  # same queue identity as the direct /v1
                               max_concurrent=getattr(lease, "max_concurrent", None))
     except BaseException:
         lease.release()
@@ -332,7 +319,7 @@ async def _chat(ctx: SecureContext, request: Request, trace: dict) -> JSONRespon
     # 8–9. 排隊（T-3），排到後轉送給 worker；最多等 sync_wait_seconds。
     job = Job(
         api_key_id=key.id, request_id=header.request_id, key_id=header.key_id, model=header.model,
-        started_at=asyncio.get_running_loop().time(), settle=_settle(ctx, key, account, lease),
+        started_at=asyncio.get_running_loop().time(), settle=_settle(ctx, key, lease),
     )
     hub.submit(job, envelope, key.sig_public_key, slot)
     await hub.wait(job, ctx.sync_wait_seconds)
@@ -344,7 +331,7 @@ async def get_request(ctx: SecureContext, request: Request) -> JSONResponse:
     request_id = request.path_params["request_id"]
     ctx.hub.purge()
     try:
-        key, _ = _authenticate(ctx, request)
+        key = _authenticate(ctx, request)
     except ProtocolError as exc:
         return error_response(exc.code, exc.message, request_id)
     job = ctx.hub.get(key.id, request_id)

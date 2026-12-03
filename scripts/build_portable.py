@@ -19,7 +19,7 @@ Layout inside the zip:
       python/                 standalone CPython (python-build-standalone, install_only)
       python/Lib/site-packages/  llmop[secure] + dependencies (Windows wheels)
       Start.bat, Start-With-Tunnel.bat, Start-Worker.bat, Start-Client-Proxy.bat,
-      Rotate-API-Link.bat, Add-User.bat, Check.bat, Command-Prompt.bat
+      Rotate-API-Link.bat, Check.bat, Command-Prompt.bat
       config.example.yaml, README.txt, docs/
 """
 
@@ -69,14 +69,13 @@ here for plain (direct) API keys: any OpenAI-compatible tool + the API link +
 an sk-llop- key. Only encrypted keys need "llmop client proxy" on their side.
 
 1. Start your LLM server (Ollama / LM Studio) and load the model.
-2. Double-click  Start.bat              this computer only; opens the local
-                                        console http://127.0.0.1:8781/
-   or            Start-With-Tunnel.bat  also two public https addresses
-                                        (account website + API link)
+2. Double-click  Start.bat              opens the admin page http://127.0.0.1:8781/
+                                        (switch the public tunnel on there)
+   or            Start-With-Tunnel.bat  same, tunnel on right away
    The first start asks for the admin password and creates config.yaml.
 3. In config.yaml set   model: <the model name>   (applies without restart).
 
-Add an account:     Add-User.bat friend1   (tier: edit config.yaml)
+API keys:           the admin page (Start.bat opens it)
 Check backends:     Check.bat
 New API link:       Rotate-API-Link.bat    (API keys stay valid)
 Encrypted mode:     Start-Worker.bat       (worker on another computer)

@@ -11,8 +11,9 @@
 #   2. docker compose -f compose.host-ollama.yml run --rm llmop hash-password
 #      -> paste the printed hash into config\config.yaml as the admin password_hash
 #   3. docker compose -f compose.host-ollama.yml up -d --build
-#   4. open http://127.0.0.1:8780
-# Public https address: add  -f compose.tunnel.yml  to every command.
+#   4. create an API key:  docker compose -f compose.host-ollama.yml exec llmop llmop create-key "laptop"
+#      tunnel on/off:      docker compose -f compose.host-ollama.yml exec llmop llmop tunnel on
+#      public link:        docker compose -f compose.host-ollama.yml exec llmop llmop tunnel show-api
 
 name: llmop
 
@@ -23,8 +24,8 @@ services:
       dockerfile: docker/Dockerfile
     image: llmop:local
     restart: unless-stopped
-    ports:
-      - "127.0.0.1:8780:8780"      # only this computer; the internet comes in via the tunnel
+    # No "ports:": llmop listens on 127.0.0.1 inside the container only. The internet
+    # reaches the public API through the tunnel llmop starts itself (see docker/README.md).
     volumes:
       - ./config:/config:ro
       - llmop-data:/data

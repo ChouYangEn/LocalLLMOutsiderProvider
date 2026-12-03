@@ -1,12 +1,10 @@
 @echo off
-rem Starts the whole llmop node plus TWO Cloudflare quick tunnels: one for the
-rem account website, one for the API link (https://....trycloudflare.com/<secret>/v1).
-rem No router setup, no domain needed. Quick-tunnel addresses change every start;
-rem they are printed below and shown in the local console http://127.0.0.1:8781/.
-rem Closing this window stops everything. Needs cloudflared, installed once with:
+rem Same as "Start.bat --tunnel": starts llmop and turns the Cloudflare tunnel on
+rem right away (https://....trycloudflare.com/<secret>/v1, public API only; the
+rem admin page is never reachable through it). You can also just use Start.bat and
+rem switch the tunnel on the admin page. This file additionally checks that
+rem cloudflared is installed and offers to install it:
 rem   winget install --id Cloudflare.cloudflared
-rem If cloudflared lives elsewhere, set tunnels.ui.cloudflared and
-rem tunnels.api.cloudflared in config.yaml, set enabled: true and use Start.bat.
 setlocal
 call "%~dp0_env.bat"
 if not exist "%VENV_PY%" (

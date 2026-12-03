@@ -35,8 +35,6 @@ from llmop.node import Node
 from llmop.worker import cli as worker_cli
 
 from .harness import (
-    ALICE_HASH,
-    ALICE_PASSWORD,
     OLLAMA_MODEL,
     ROOT_HASH,
     ROOT_PASSWORD,
@@ -70,20 +68,15 @@ def fast_polling(monkeypatch):
     monkeypatch.setattr(sdk, "POLL_BACKOFF", (0.01,))
 
 
-def node_config(tmp_path, backends: dict[str, FakeBackend], *, alice: dict | None = None,
-                **extra) -> dict:
-    """config.yaml 的內容（dict）。``alice`` 覆寫 alice 帳號的設定，``extra`` 覆寫最上層。"""
+def node_config(tmp_path, backends: dict[str, FakeBackend], **extra) -> dict:
+    """config.yaml 的內容（dict）。``extra`` 覆寫最上層。"""
     raw = {
         "server": {"data_dir": str(tmp_path / "node-data"), "access_log": False},
         "backends": [{"name": "ollama", "type": "ollama", "base_url": backends["ollama"].base_url,
                       "max_concurrency": 6}],
-        "accounts": {
-            "root": {"password_hash": ROOT_HASH, "role": "admin"},
-            "alice": {"password_hash": ALICE_HASH, "max_api_keys": 5, **(alice or {})},
-        },
+        "admin": {"password_hash": ROOT_HASH},
         "model": OLLAMA_MODEL,
-        "local_account": "root",
-        "listeners": {"local": free_port(), "public_ui": free_port(), "public_api": free_port()},
+        "listeners": {"local": free_port(), "public": free_port()},
         "queue": {"slots": 6},
     }
     raw.update(copy.deepcopy(extra))
@@ -104,7 +97,7 @@ async def start_backends(aiohttp_server) -> dict[str, FakeBackend]:
 async def make_stack(llmop_home, tmp_path, aiohttp_server, capsys, monkeypatch):
     cleanups = contextlib.AsyncExitStack()
 
-    async def factory(*, alice: dict | None = None, tunnels: bool = False,
+    async def factory(*, tunnels: bool = False, key_extra: dict | None = None,
                       sync_wait_seconds: float | None = None, **extra) -> Stack:
         # 1. 假後端。
         backends = await start_backends(aiohttp_server)
@@ -113,7 +106,7 @@ async def make_stack(llmop_home, tmp_path, aiohttp_server, capsys, monkeypatch):
 
         # 2. config.yaml → 整個節點（三個入口）。
         config_path = tmp_path / "config.yaml"
-        config_path.write_text(yaml.safe_dump(node_config(tmp_path, backends, alice=alice, **extra),
+        config_path.write_text(yaml.safe_dump(node_config(tmp_path, backends, **extra),
                                               allow_unicode=True), encoding="utf-8")
         cfg = load_node_config(config_path)
         state = build_state(cfg)
@@ -125,7 +118,7 @@ async def make_stack(llmop_home, tmp_path, aiohttp_server, capsys, monkeypatch):
             state.secure_router.secure.sync_wait_seconds = sync_wait_seconds
 
         # 3. API 隧道的位置。
-        relay = RecordingRelay(cfg.listeners.public_api)
+        relay = RecordingRelay(cfg.listeners.public)
         await relay.start()
         cleanups.push_async_callback(relay.close)
         gate = state.api_link.gate
@@ -133,10 +126,7 @@ async def make_stack(llmop_home, tmp_path, aiohttp_server, capsys, monkeypatch):
         # 4. 管理員登入本機控制台；alice 登入帳號網站。
         console = WebClient(f"http://127.0.0.1:{cfg.listeners.local}")
         cleanups.push_async_callback(console.close)
-        await console.login("root", ROOT_PASSWORD)
-        portal = WebClient(f"http://127.0.0.1:{cfg.listeners.public_ui}")
-        cleanups.push_async_callback(portal.close)
-        await portal.login("alice", ALICE_PASSWORD)
+        await console.login(ROOT_PASSWORD)
 
         # 5. llmop worker init；釘選值取自 worker 主控台的輸出。
         capsys.readouterr()
@@ -154,8 +144,8 @@ async def make_stack(llmop_home, tmp_path, aiohttp_server, capsys, monkeypatch):
         out = capsys.readouterr().out
         public_key = re.search(r"public_key: (\S+)", out).group(1)
         sig_key_id = re.search(r"sig_key_id: (\S+)", out).group(1)
-        record, api_key = await portal.create_key("e2e 用戶端", sig_public_key=public_key,
-                                                  encryption="required")
+        record, api_key = await console.create_key("e2e 用戶端", sig_public_key=public_key,
+                                                   encryption="required", **(key_extra or {}))
         assert record["sig_key_id"] == sig_key_id  # 帳號網站顯示的 sig_key_id 與用戶端主控台一致
         assert record["encryption"] == "required"
         assert api_key.startswith("sk-llop-")
@@ -207,7 +197,6 @@ async def make_stack(llmop_home, tmp_path, aiohttp_server, capsys, monkeypatch):
             home=llmop_home,
             relay=relay,
             console=console,
-            portal=portal,
             backends=backends,
             worker=worker,
             worker_id=worker_record["id"],

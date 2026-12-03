@@ -207,7 +207,7 @@ def test_legacy_config_is_default_profile(tmp_path):
 
 def test_add_plain_has_no_account_actions(tmp_path):
     with _client(_err(500, None), tmp_path) as c:
-        with pytest.raises(SdkError, match="add-plain"):
+        with pytest.raises(SdkError, match="admin page"):
             c.revoke("pw")
         removed = c.forget()
     assert removed == ["config.json"]

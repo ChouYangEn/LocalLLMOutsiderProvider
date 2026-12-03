@@ -8,21 +8,20 @@ Two commands, both run on the computer that runs ``llmop serve``:
        only, so the entrances must refuse; a reachable LLM backend port is a warning
        (e.g. LM Studio "serve on local network"). Only connect attempts: nothing is
        opened, nothing is sent.
-    2. **config**: the tunnels may only point at the two public listeners, never at the
+    2. **config**: the tunnel may only point at the public listener, never at the
        local console or an LLM backend.
     3. **probes without credentials** against the public listeners (on 127.0.0.1, and
        with ``--public`` also through the tunnel URLs): wrong / missing gate -> 404,
        ``/v1`` without a key or with a made-up key -> 401, garbage to ``/e2e/v1`` ->
-       4xx, admin endpoints of the account website -> 401/403/404, no ``/v1`` on the
-       account website.
-    4. ``--with-key``: a temporary GUEST key that must use encryption is created in the
+       4xx, no admin API on the public host.
+    4. ``--with-key``: a temporary key that must use encryption is created in the
        database, then: plain ``/v1`` -> 403 ``encryption_required``; an envelope signed
        with a key the gateway does not know -> 403; after revoking -> 401. The key is
        always revoked at the end (also on errors).
 
 ``llmop audit canary [--scan PATH ...] [--fingerprint KEY_ID] [--json]``
     Sends one encrypted (e2e) request whose text contains a random marker through the
-    running node (temporary GUEST key, revoked afterwards), then searches the data
+    running node (temporary key, revoked afterwards), then searches the data
     directory, ``$LLMOP_HOME`` and every ``--scan`` path (log files) for the marker.
     It must not be found anywhere: the gateway, the database and the logs only ever see
     ciphertext. (The model's own server - LM Studio, Ollama - may log prompts: the
@@ -182,12 +181,11 @@ def read_gate(cfg: Any, store: Any) -> str:
 
 def loopback_bases(cfg: Any) -> dict[str, str]:
     ls = cfg.listeners
-    return {"local": f"http://127.0.0.1:{ls.local}", "ui": f"http://127.0.0.1:{ls.public_ui}",
-            "api": f"http://127.0.0.1:{ls.public_api}"}
+    return {"local": f"http://127.0.0.1:{ls.local}", "api": f"http://127.0.0.1:{ls.public}"}
 
 
 def public_bases(cfg: Any, store: Any) -> dict[str, str]:
-    """The tunnel URLs of the account website and the API host ("" = none known)."""
+    """The tunnel URL of the public API host ("" = none known)."""
     def kv(name: str) -> str:
         try:
             got = store.kv_get(name) if store is not None else None
@@ -195,9 +193,8 @@ def public_bases(cfg: Any, store: Any) -> dict[str, str]:
             got = None
         return (got[0] if got else "") or ""
 
-    ui = cfg.server.public_url or getattr(cfg.tunnels.ui, "public_url", "") or kv("public_url")
-    api = getattr(cfg.tunnels.api, "public_url", "") or kv("api_tunnel_url")
-    return {"ui": ui.rstrip("/"), "api": api.rstrip("/")}
+    api = getattr(cfg.tunnel, "public_url", "") or kv("api_tunnel_url")
+    return {"api": api.rstrip("/")}
 
 
 def _status(http: httpx.Client, method: str, url: str, **kw) -> tuple[int | None, str]:
@@ -233,8 +230,7 @@ def _expect(report: Report, id: str, title: str, got: tuple[int | None, str],
 # --------------------------------------------------------------------------- exposure
 def check_listen(report: Report, cfg: Any, net: Net) -> None:
     ls = cfg.listeners
-    entrances = {"local console": ls.local, "account website": ls.public_ui,
-                 "API listener": ls.public_api}
+    entrances = {"admin page / local API": ls.local, "public API listener": ls.public}
     ips = net.local_ips()
     if not ips:
         report.add("listen.lan", SKIP, "LAN addresses", "this computer has no non-loopback IPv4 address")
@@ -260,9 +256,9 @@ def check_listen(report: Report, cfg: Any, net: Net) -> None:
                            "off 'serve on local network' (LM Studio) / OLLAMA_HOST=0.0.0.0")
             else:
                 report.add(f"backend.{port}.{ip}", PASS, f"LLM server port {port} not reachable on {ip}")
-    if not net.tcp_open("127.0.0.1", ls.public_api):
+    if not net.tcp_open("127.0.0.1", ls.public):
         report.add("listen.running", INFO, "llmop serve does not seem to run",
-                   f"nothing answers on 127.0.0.1:{ls.public_api}; the HTTP checks below are skipped")
+                   f"nothing answers on 127.0.0.1:{ls.public}; the HTTP checks below are skipped")
 
 
 def check_config(report: Report, cfg: Any) -> None:
@@ -270,14 +266,13 @@ def check_config(report: Report, cfg: Any) -> None:
 
     ls = cfg.listeners
     forbidden = forbidden_tunnel_ports(cfg)
-    bad = sorted({ls.public_ui, ls.public_api} & forbidden)
+    bad = sorted({ls.public} & forbidden)
     if bad:
-        report.add("config.tunnel-targets", FAIL, "tunnels point only at the public listeners",
-                   f"port(s) {bad} are also the local console or an LLM backend")
+        report.add("config.tunnel-targets", FAIL, "the tunnel points only at the public listener",
+                   f"port {bad} is also the admin page or an LLM backend")
     else:
-        report.add("config.tunnel-targets", PASS, "tunnels point only at the public listeners",
-                   f"ui -> {ls.public_ui}, api -> {ls.public_api}; never {ls.local} (console) "
-                   "or a backend")
+        report.add("config.tunnel-targets", PASS, "the tunnel points only at the public listener",
+                   f"tunnel -> {ls.public}; never {ls.local} (admin page) or a backend")
     host = getattr(cfg.server, "host", "127.0.0.1") or "127.0.0.1"
     try:
         loop = host == "localhost" or ipaddress.ip_address(host.strip("[]")).is_loopback
@@ -285,14 +280,14 @@ def check_config(report: Report, cfg: Any) -> None:
         loop = False
     if not loop:
         report.add("config.server-host", WARN, "server.host is loopback",
-                   f"server.host is {host}: 'llmop serve --port' (v0.1 mode) would listen on "
-                   "the network")
+                   f"server.host is {host}; llmop always listens on 127.0.0.1, but check "
+                   "that nothing else forwards its ports")
 
 
 def probe_without_credentials(report: Report, http: httpx.Client, bases: dict[str, str],
                               gate: str, where: str) -> None:
     """``where``: "local" (127.0.0.1 listeners) or "public" (tunnel URLs)."""
-    api, ui = bases.get("api", ""), bases.get("ui", "")
+    api = bases.get("api", "")
     if api:
         wrong = secrets.token_urlsafe(32)
         _expect(report, f"{where}.api.root", f"[{where}] API host root -> 404",
@@ -310,25 +305,13 @@ def probe_without_credentials(report: Report, http: httpx.Client, bases: dict[st
             _expect(report, f"{where}.api.e2e-garbage", f"[{where}] garbage to /e2e/v1 -> 4xx",
                     _status(http, "POST", g + "/e2e/v1/chat/completions", content=b"not json",
                             headers={"Content-Type": "application/json"}), (400, 401, 403))
-            _expect(report, f"{where}.api.no-console", f"[{where}] no console on the API host",
-                    _status(http, "GET", g + "/ui/api/admin/overview"), (401, 403, 404, 405))
+            _expect(report, f"{where}.api.no-admin", f"[{where}] no admin API on the API host",
+                    _status(http, "GET", g + "/admin/api/status"), (401, 403, 404, 405))
         else:
             report.add(f"{where}.api.gate", SKIP, f"[{where}] checks behind the secret path",
                        "the gate file is missing or does not match the database (start llmop serve once)")
-    if ui:
-        _expect(report, f"{where}.ui.no-v1", f"[{where}] account website has no /v1",
-                _status(http, "GET", ui + "/v1/models"), (404,))
-        _expect(report, f"{where}.ui.no-worker", f"[{where}] account website has no /worker/ws",
-                _status(http, "GET", ui + "/worker/ws"), (404,))
-        _expect(report, f"{where}.ui.admin-read", f"[{where}] admin data without login -> refused",
-                _status(http, "GET", ui + "/ui/api/admin/overview"), (401, 403, 404, 405))
-        _expect(report, f"{where}.ui.admin-config", f"[{where}] config file not readable",
-                _status(http, "GET", ui + "/ui/api/admin/config"), (401, 403, 404, 405))
-        _expect(report, f"{where}.ui.admin-write", f"[{where}] admin writes without login -> refused",
-                _status(http, "POST", ui + "/ui/api/admin/guest-keys", json={"label": "x"}),
-                (401, 403, 404, 405))
-        _expect(report, f"{where}.ui.llm-backend", f"[{where}] LLM backend panel not reachable",
-                _status(http, "POST", ui + "/ui/api/admin/llm-backend", json={}), (401, 403, 404, 405))
+        _expect(report, f"{where}.api.no-admin-root", f"[{where}] no admin API without the path",
+                _status(http, "GET", api + "/admin/api/status"), (404,))
 
 
 def _new_signing_key():
@@ -340,9 +323,10 @@ def _new_signing_key():
 
 
 def _temporary_key(store: Any, sig_public_key: str, budget: int = 1) -> tuple[str, Any]:
-    return store.create_guest_key(AUDIT_LABEL, budget_tokens=budget, encryption="required",
-                                  sig_public_key=sig_public_key,
-                                  expires_at=time.time() + KEY_TTL_SECONDS)
+    return store.create_api_key("admin", AUDIT_LABEL, time.time() + KEY_TTL_SECONDS,
+                                encryption="required", sig_public_key=sig_public_key,
+                                note="temporary key of llmop audit",
+                                limits={"output_tokens_per_window": max(1, budget)})
 
 
 def check_with_key(report: Report, http: httpx.Client, store: Any, api: str, gate: str) -> None:
@@ -360,7 +344,7 @@ def check_with_key(report: Report, http: httpx.Client, store: Any, api: str, gat
     g = f"{api}/{gate}"
     auth = {"Authorization": f"Bearer {plaintext}"}
     try:
-        report.add("key.created", INFO, "temporary GUEST key created (encryption: required)",
+        report.add("key.created", INFO, "temporary key created (encryption: required)",
                    f"id {rec.id}; revoked at the end of this check")
         _expect(report, "key.plain-refused", "encryption-required key on plain /v1 -> 403",
                 _status(http, "GET", g + "/v1/models", headers=auth), (403,), "encryption_required")
@@ -390,22 +374,16 @@ def exposure(cfg: Any, store: Any, *, http: httpx.Client, net: Net | None = None
     check_listen(report, cfg, net)
     check_config(report, cfg)
     gate = read_gate(cfg, store)
-    running = net.tcp_open("127.0.0.1", cfg.listeners.public_api)
+    running = net.tcp_open("127.0.0.1", cfg.listeners.public)
     local = loopback_bases(cfg)
     if running:
-        probe_without_credentials(report, http, {"api": local["api"], "ui": local["ui"]}, gate, "local")
+        probe_without_credentials(report, http, {"api": local["api"]}, gate, "local")
     if public:
         pub = public_bases(cfg, store)
-        if not pub["api"] and not pub["ui"]:
-            report.add("public.urls", SKIP, "checks through the tunnels",
-                       "no tunnel URL is known (start llmop serve --tunnel)")
+        if not pub["api"]:
+            report.add("public.urls", SKIP, "checks through the tunnel",
+                       "no tunnel URL is known (switch the tunnel on)")
         else:
-            for name in ("ui", "api"):
-                if not pub[name]:
-                    report.add(f"public.{name}", SKIP, f"[public] {name} tunnel", "no URL known")
-            if pub["ui"] and pub["api"] and urlsplit(pub["ui"]).hostname == urlsplit(pub["api"]).hostname:
-                report.add("public.separate-hosts", WARN, "account website and API use different hosts",
-                           "both tunnels have the same host name")
             probe_without_credentials(report, http, pub, gate, "public")
     if with_key:
         tunnel_api = public_bases(cfg, store)["api"] if public and store is not None else ""
