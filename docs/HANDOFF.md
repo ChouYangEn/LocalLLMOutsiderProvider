@@ -1,4 +1,4 @@
-# 交接文件 — LocalLLMOutsiderProvider
+﻿# 交接文件 — LocalLLMOutsiderProvider
 
 ## 目前狀態（v0.4.0a2，分支 `master-init`）
 
@@ -32,7 +32,7 @@ tunnel: {enabled: false, mode: quick}
 **未在 CI 驗證的**：真正的 cloudflared 與 LM Studio（業主手動驗過）；Docker 映像沒有建過（`docker/` 可能落後於 v0.4 的指令）。
 
 **發布**：版本號在 `src/llmop/__init__.py`；文件裡的安裝連結指向同一版。發布＝從 `master-init` 推 tag `v<版本>`（例如
-`v0.4.0a2`），CI 會建 wheel／免安裝版並發成預發布。0.4.0a1 的 tag 從未推出。
+`v0.4.0a2`），CI 會建 wheel／免安裝版並發成預發布。0.4.0a1 已於 2026-12-04 發成預發布。
 
 ---
 
