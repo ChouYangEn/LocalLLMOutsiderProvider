@@ -17,7 +17,7 @@ import logging
 import math
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -576,7 +576,8 @@ class Client:
     def _account(self) -> _Account:
         p = self._profile
         if not p.account_url or not p.username or not p.key_id:
-            raise SdkError("bad_request", "這個設定檔不是用帳號建立的（例如 add-plain）；請向服務提供者撤銷或更換 key")
+            raise SdkError("bad_request", "keys are managed by the owner on the admin page (v0.4 has no "
+                           "user accounts); ask them to revoke or replace the key")
         return _Account(self._http, p.account_url)
 
     def rotate_signing_key(self, password: str) -> str:
@@ -686,61 +687,58 @@ def _require_new(name: str, home: str | Path | None, replace_existing: bool) -> 
         raise SdkError("profile_exists", f"設定檔「{name}」已存在；換個名稱，或先 llmop client forget --profile {name}")
 
 
-def enroll(account_url: str, username: str, password: str, *, worker_fingerprint: str | None = None,
-           profile: str = "default", encryption: str = "required", key_name: str = "",
-           expires_days: int | None = None, replace_key_id: str | None = None, api_link: str | None = None,
-           test: bool = False, home: str | Path | None = None, http: httpx.Client | None = None) -> EnrollResult:
-    """用帳號密碼在帳號網站建一把 API key，並在這台電腦建好設定檔。
+def enroll(account_url: str, username: str, password: str, **_kw: Any) -> EnrollResult:
+    """Removed in v0.4: there are no user accounts any more (single admin). The owner
+    creates the key on the admin page; use :func:`prepare_key` + :func:`add_key`."""
+    raise SdkError("bad_request", "enroll was removed in v0.4 (there are no user accounts). "
+                   "Run `llmop client prepare` to make a signing key, send the printed public "
+                   "key to the owner, then `llmop client add` with the key they create.")
 
-    1. encryption="required"（預設）時在本機產生簽章金鑰（私鑰不離開這台電腦），只上傳公鑰。
-    2. 登入帳號網站 → （可選）刪掉 replace_key_id → 建 key → 登出。密碼不存檔、不寫紀錄。
-    3. API 連結：api_link 參數，沒給就用帳號網站顯示的目前連結。
-    4. 有 worker_fingerprint 就到 API 連結的 /e2e/v1/models 找這個指紋、用公鑰重算確認後釘選；
-       對不上 → SdkError(kind_hint="trust")，設定檔留著但標 incomplete。
-    5. test=True 時送一句測試（走這個設定檔的傳輸方式）。
-    """
+
+def prepare_key(profile: str = "default", *, home: str | Path | None = None) -> tuple[str, str, bool]:
+    """Step 1 of an encrypted profile: make (or reuse) this profile's Ed25519 signing key
+    on this computer. Returns ``(public_key, sig_key_id, created)``; send the public key
+    to the owner, who creates the API key with it (encryption: required) on the admin
+    page. The private key never leaves this computer."""
+    prof = store.new_profile(profile, home=home)
+    store.ensure_dir(prof.directory)
+    key, created = keyfile.ensure(prof.signing_key_path)
+    public_key, sig_key_id = keyfile.key_info(key)
+    return public_key, sig_key_id, created
+
+
+def add_key(api_link: str, api_key: str, *, profile: str = "default", worker_fingerprint: str | None = None,
+            encryption: str = "required", test: bool = False, home: str | Path | None = None,
+            http: httpx.Client | None = None) -> EnrollResult:
+    """Step 2: save the API key the owner created (and the API link) as a profile.
+
+    ``encryption="required"`` needs the signing key from :func:`prepare_key` (its public
+    key must be the one the owner put on the key) and a worker fingerprint, which is
+    checked against ``/e2e/v1/models`` and pinned (mismatch -> ``SdkError(kind_hint="trust")``,
+    the profile stays ``incomplete``). ``test=True`` sends one short request."""
     if encryption not in ("required", "optional"):
-        raise SdkError("bad_request", "encryption 只能是 required 或 optional")
+        raise SdkError("bad_request", "encryption must be required or optional")
     if encryption == "required" and not worker_fingerprint:
-        raise SdkError("bad_request", "必須加密的 key 需要 worker 指紋（向服務提供者拿 22 個字元的 key_id）")
+        raise SdkError("bad_request", "an encrypted key needs the worker fingerprint (22-character key_id "
+                       "from the owner)")
     _require_new(profile, home, False)
+    prof = store.new_profile(profile, home=home, api_link=store.check_api_link(api_link),
+                             api_key=store.check_api_key(api_key), encryption=encryption,
+                             status="incomplete" if worker_fingerprint else "ready", transport="auto")
+    sig_key_id = ""
+    if encryption == "required" or worker_fingerprint:
+        if not prof.signing_key_path.exists():
+            raise SdkError("profile_incomplete", "no signing key for this profile yet: run "
+                           "`llmop client prepare` first and give the owner its public key")
+        sig_key_id = keyfile.key_info(keyfile.load(prof.signing_key_path))[1]
     own_http = http is None
     client_http = http or default_http()
     try:
-        prof = store.new_profile(profile, home=home, account_url=store.check_url(account_url, "帳號網站網址"),
-                                 username=username, encryption=encryption, status="incomplete",
-                                 transport="auto")
-        if api_link:
-            prof = replace(prof, api_link=store.check_api_link(api_link))
-        store.ensure_dir(prof.directory)
-        sig_public = sig_key_id = ""
-        created = False
-        if encryption == "required" or worker_fingerprint:
-            key, created = keyfile.ensure(prof.signing_key_path)
-            sig_public, sig_key_id = keyfile.key_info(key)
-
-        account = _Account(client_http, prof.account_url)
-        account.login(username, password)
-        try:
-            if not prof.api_link:
-                link = ((account.portal().get("api_link") or {}).get("url")) or ""
-                if not link:
-                    raise SdkError("bad_request", "帳號網站沒有提供 API 連結；請用 --api-link 指定（向服務提供者拿）")
-                prof = replace(prof, api_link=store.check_api_link(link))
-            if replace_key_id:
-                account.delete_key(replace_key_id)
-            made = account.create_key(name=key_name or f"llmop-sdk-{profile}", encryption=encryption,
-                                      sig_public_key=sig_public or None, expires_days=expires_days)
-        finally:
-            account.logout()
-        api_key = str(made.get("key", ""))
-        record = made.get("record") or {}
-        prof = store.save(replace(prof, api_key=store.check_api_key(api_key), key_id=str(record.get("id", "")),
-                                  status="incomplete" if worker_fingerprint else "ready"))
+        prof = store.save(prof)
         client = Client(prof, http=client_http, home=home)
         pinned: tuple[str, ...] = ()
         if worker_fingerprint:
-            client.pin_worker(worker_fingerprint)  # 失敗時丟 trust，設定檔維持 incomplete
+            client.pin_worker(worker_fingerprint)
             pinned = tuple(w.key_id for w in client.profile.pinned_workers)
         reply = None
         if test:
@@ -750,7 +748,7 @@ def enroll(account_url: str, username: str, password: str, *, worker_fingerprint
         return EnrollResult(
             profile=final.name, transport=final.resolved_transport(), status=final.status,
             key_record_id=final.key_id, key_display=store.mask_key(final.api_key), sig_key_id=sig_key_id,
-            signing_key_created=created, pinned=pinned, api_link_display=store.mask_link(final.api_link),
+            signing_key_created=False, pinned=pinned, api_link_display=store.mask_link(final.api_link),
             test_reply=reply,
         )
     finally:

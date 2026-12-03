@@ -1,21 +1,20 @@
-"""Application factory.
+"""Application factory (v0.4).
 
-v0.2 node (DISPATCH section 3): one :class:`AppState`, three apps, one per listener:
+One :class:`AppState`, two apps, one per listener (both bound to 127.0.0.1):
 
-* ``local``      (127.0.0.1:8781) — local console (``web`` surface ``local``) + key-less
-  ``/v1`` (``api`` zone ``local``) + ``/worker/ws`` for a worker on this machine.
-  Every request must pass :func:`llmop.netguard.is_local`; uvicorn runs it with
-  ``proxy_headers`` off.
-* ``public-ui``  (127.0.0.1:8780, tunnel "ui") — the account website (``web`` surface
-  ``public``) only: no ``/v1``, no ``/e2e``, no ``/worker/ws``.
-* ``public-api`` (127.0.0.1:8782, tunnel "api") — ``/<gate>/v1/*`` (``api`` zone
-  ``public``), ``/<gate>/e2e/v1/*`` and ``/<gate>/worker/ws`` (``secure``). No login
-  page, no cookies. The gate comes from ``state.api_link``.
+* ``local``  (127.0.0.1:8781) - the admin page + admin JSON API (``/``,
+  ``/admin/api/*``), the local ``/v1`` (API key optional, see
+  ``server.local_keyless``) and ``/worker/ws`` for a worker on this machine. Every
+  request must pass :func:`llmop.netguard.is_local` (loopback peer, no forwarded
+  headers, loopback ``Host``/``Origin``); uvicorn runs it with ``proxy_headers`` off.
+  No tunnel ever points here.
+* ``public`` (127.0.0.1:8782) - what the tunnel exposes: ``/<gate>/v1/*`` (API key
+  always required), ``/<gate>/e2e/v1/*`` and ``/<gate>/worker/ws``. No admin routes,
+  no cookies. Checks ``Host`` (421) and limits request bodies.
 
-Both public apps check ``Host`` (421 for a foreign host name) and limit request bodies.
-
-``create_app(config)`` / ``create_app(state=state)`` without ``surface`` is the v0.1
-single-listener app (``/v1`` + the combined web UI), kept for ``llmop serve --port``.
+Both listeners always run; the tunnel is a runtime switch in front of ``public``
+(:mod:`llmop.tunnelctl`). ``create_app(config)`` without ``surface`` returns the local
+app without the local-only guard (tests).
 """
 
 from __future__ import annotations
@@ -39,8 +38,7 @@ from .store import Store
 log = logging.getLogger("llmop")
 access_log = logging.getLogger("llmop.access")
 
-SURFACES = ("local", "public-ui", "public-api")
-PUBLIC_UI_BODY_LIMIT = 1 * 1024 * 1024
+SURFACES = ("local", "public")
 PUBLIC_API_BODY_LIMIT = 16 * 1024 * 1024  # = protocol.MAX_BODY_BYTES (encrypted envelopes)
 
 
@@ -50,51 +48,30 @@ class AppState:
     store: Store
     quota: QuotaManager
     router: "object"  # llmop.backends.BackendRouter
-    tunnel: "object | None" = None  # llmop.tunnel.TunnelManager (v0.1 single tunnel)
     started_at: float = field(default_factory=time.time)
-    # v0.2 (DISPATCH section 3); every consumer reads them with getattr.
-    usage: "object | None" = None  # llmop.usage.UsageManager
     scheduler: "object | None" = None  # llmop.scheduler.Scheduler
-    policy: "object | None" = None  # reserved (entrance rules live in the routers)
-    api_link: "object | None" = None  # llmop.apilink.ApiLink
+    api_link: "object | None" = None  # llmop.apilink.ApiLink (the public secret path)
     hub: "object | None" = None  # llmop.secure.hub.Hub (set when the secure router is built)
-    tunnels: dict = field(default_factory=dict)  # {"ui": TunnelManager, "api": TunnelManager}
+    tunnels: dict = field(default_factory=dict)  # {"api": TunnelManager} while it exists
+    tunnel_ctl: "object | None" = None  # llmop.tunnelctl.TunnelControl
     secure_router: "object | None" = None  # the one secure router (shared hub)
 
     @property
     def config(self) -> Config:
         return self.holder.get()
 
-    def public_url(self) -> str:
-        """Fixed ``server.public_url`` if set, else the live tunnel URL, else ''."""
-        cfg = self.config
-        if cfg.server.public_url:
-            return cfg.server.public_url.rstrip("/")
-        tunnel = self.tunnels.get("ui") if isinstance(self.tunnels, dict) else None
-        tunnel = tunnel or self.tunnel
-        if tunnel is not None and getattr(tunnel, "url", None):
-            return tunnel.url
-        got = self.store.kv_get("public_url")
-        return got[0] if got else ""
-
 
 def scheduler_settings(cfg: Any) -> dict:
-    """Scheduler keyword arguments from ``queue``, the tiers' ``max_concurrent`` and
-    each account's effective ``max_concurrent`` (tier value or the account's own
-    override, R-03)."""
-    from .scheduler import TIERS
-
+    """Scheduler keyword arguments from ``queue``. Per-key concurrency comes with each
+    request (the key's ``max_concurrent``); the queue tiers only order requests."""
     q = getattr(cfg, "queue", None)
     out: dict = {}
     if q is not None:
         out.update(slots=q.slots, max_length=q.max_length, max_per_account=q.max_per_account,
                    max_wait_seconds=dict(q.max_wait_seconds), fair_share_every=q.fair_share_every)
-    tiers = getattr(cfg, "tiers", None) or {}
-    out["max_concurrent"] = {t: s.max_concurrent for t, s in tiers.items() if t in TIERS}
-    accounts = getattr(cfg, "accounts", None) or {}
-    out["account_max_concurrent"] = {
-        name: acc.limits.max_concurrent for name, acc in accounts.items()
-        if getattr(acc, "limits", None) is not None and acc.limits.max_concurrent}
+        # Without a key limit a key may use every slot (scheduler default would be 1-3).
+        out["max_concurrent"] = {t: q.slots for t in ("vip3", "vip2", "vip1", "normal",
+                                                      "guest", "low")}
     return out
 
 
@@ -127,29 +104,22 @@ def sync_scheduler(scheduler: Any, cfg: Any) -> bool:
 
 
 def build_state(config: Config, *, store: Store | None = None, transport=None,
-                scheduler: bool | None = None, api_link: bool = True) -> AppState:
-    """``transport`` is an optional httpx transport (tests use httpx.MockTransport).
-
-    Always wired: ``usage`` (both usage tables) and ``quota`` on top of it.
-    ``scheduler``: the global slot queue; None = only when this call opens the
-    database itself (the node). A caller that passes its own ``store`` (v0.1 tests)
-    keeps the per-backend semaphore unless it asks for the scheduler.
-    When the caller passes its own ``store`` the API gate is kept in memory only
-    (no file in ``data_dir``); otherwise the database and the gate file live in
-    ``config.data_path``."""
+                scheduler: bool = True, api_link: bool = True,
+                tunnel_factory: Callable[..., Any] | None = None) -> AppState:
+    """``transport`` is an optional httpx transport (tests use httpx.MockTransport);
+    ``tunnel_factory`` replaces TunnelManager (tests). When the caller passes its own
+    ``store`` the public secret path is kept in memory only (no file in data_dir)."""
     from .backends import BackendRouter
-    from .usage import UsageManager
+    from .tunnelctl import TunnelControl
 
     holder = ConfigHolder(config)
     own_store = store is None
     if store is None:
         store = Store(config.data_path / "llmop.sqlite3")
-    usage = UsageManager(store, holder)
-    quota = QuotaManager(store, tables=usage)
+    quota = QuotaManager(store, holder)
     router = BackendRouter(holder, transport=transport)
     state = AppState(holder=holder, store=store, quota=quota, router=router)
-    state.usage = usage
-    if scheduler if scheduler is not None else own_store:
+    if scheduler:
         state.scheduler = make_scheduler(config)
     if api_link:
         from .apilink import ApiLink, api_base_url
@@ -158,6 +128,9 @@ def build_state(config: Config, *, store: Store | None = None, transport=None,
             store, config.data_path if own_store else None,
             base_url=lambda: api_base_url(state.config, state.tunnels.get("api")),
         )
+    state.tunnel_ctl = TunnelControl(state, tunnel_factory)
+    if state.api_link is not None:
+        state.api_link.restart_tunnel = state.tunnel_ctl.restart
     return state
 
 
@@ -332,20 +305,10 @@ def secure_router(state: AppState):
     return router
 
 
-def ui_hosts(state: AppState) -> list[str]:
-    cfg = state.config
-    tun = state.tunnels.get("ui") if isinstance(state.tunnels, dict) else None
-    tun = tun or state.tunnel
-    out = [cfg.server.public_url, getattr(cfg.tunnels.ui, "public_url", "")]
-    if tun is not None:
-        out.append(getattr(tun, "url", None) or "")
-    return out
-
-
 def api_hosts(state: AppState) -> list[str]:
     cfg = state.config
     tun = state.tunnels.get("api") if isinstance(state.tunnels, dict) else None
-    out = [getattr(cfg.tunnels.api, "public_url", "")]
+    out = [getattr(cfg.tunnel, "public_url", "")]
     if tun is not None:
         out.append(getattr(tun, "url", None) or "")
     link = state.api_link
@@ -357,11 +320,11 @@ def api_hosts(state: AppState) -> list[str]:
     return out
 
 
-def _create_local(state: AppState, port: int | None):
+def _create_local(state: AppState, port: int | None, *, guard: bool = True):
     from .api import build_api_router
-    from .web import build_web_router
+    from .web import build_admin_router
 
-    # The backend router is shared by the three apps; the node closes it at the end.
+    # The backend router is shared by both apps; the node closes it at the end.
     app = _new_app(state)
     sec = secure_router(state)
     if sec is not None:
@@ -376,20 +339,11 @@ def _create_local(state: AppState, port: int | None):
         # in-process one of the node) connects here without the secret path.
         app.add_api_websocket_route("/worker/ws", local_worker_socket)
     app.include_router(build_api_router(state, "local"))
-    app.include_router(build_web_router(state, "local"))
-    return LocalOnlyMiddleware(app, port)
+    app.include_router(build_admin_router(state))
+    return LocalOnlyMiddleware(app, port) if guard else app
 
 
-def _create_public_ui(state: AppState):
-    from .web import build_web_router
-
-    app = _new_app(state, public=True)
-    app.include_router(build_web_router(state, "public"))
-    inner = BodyLimitMiddleware(app, PUBLIC_UI_BODY_LIMIT)
-    return PublicHostMiddleware(inner, lambda: ui_hosts(state))
-
-
-def _create_public_api(state: AppState):
+def _create_public(state: AppState):
     from .api import build_api_router
 
     if state.api_link is None:
@@ -408,32 +362,19 @@ def _create_public_api(state: AppState):
 
 def create_app(config: Config | str | Path | None = None, *, state: AppState | None = None,
                surface: str | None = None, port: int | None = None) -> Any:
-    """``surface`` ``None`` = the v0.1 single app; ``"local"`` / ``"public-ui"`` /
-    ``"public-api"`` = one listener of the v0.2 node (an ASGI app). ``port`` is the
-    local listener's port for the ``is_local`` check (default: the server's port)."""
+    """``surface`` ``"local"`` / ``"public"`` = one listener of the node (an ASGI app).
+    ``None`` = the local app without the local-only guard (tests). ``port`` is the
+    local listener's port for the ``is_local`` check."""
     if state is None:
         if config is None:
             config = "config.yaml"
         if not isinstance(config, Config):
             config = load_config(config)
         state = build_state(config)
-
-    if surface is not None:
-        if surface not in SURFACES:
-            raise ValueError(f"surface must be one of {SURFACES}, got {surface!r}")
-        if surface == "local":
-            return _create_local(state, port)
-        if surface == "public-ui":
-            return _create_public_ui(state)
-        return _create_public_api(state)
-
-    from .api import build_api_router
-    from .web import build_web_router
-
-    async def close() -> None:
-        await state.router.aclose()
-
-    app = _new_app(state, close)
-    app.include_router(build_api_router(state))
-    app.include_router(build_web_router(state))
-    return app
+    if surface is None:
+        return _create_local(state, port, guard=False)
+    if surface not in SURFACES:
+        raise ValueError(f"surface must be one of {SURFACES}, got {surface!r}")
+    if surface == "local":
+        return _create_local(state, port)
+    return _create_public(state)

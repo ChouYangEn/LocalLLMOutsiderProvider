@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>llmop admin</title>
+<link rel="icon" href="/static/favicon.svg">
+<style>
+  body { font: 14px/1.4 system-ui, sans-serif; margin: 0 auto; max-width: 1100px; padding: 16px; }
+  h2 { margin-top: 28px; border-bottom: 1px solid #ccc; }
+  table { border-collapse: collapse; width: 100%; }
+  td, th { border-bottom: 1px solid #eee; padding: 4px 6px; text-align: left; vertical-align: top; }
+  .err { color: #b00; } .ok { color: #070; } .muted { color: #777; }
+  code { background: #f4f4f4; padding: 1px 4px; word-break: break-all; }
+  input, select, button { font: inherit; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<!-- Minimal placeholder admin page (v0.4 core rework). It only uses the JSON API in
+     docs/ADMIN_API.md; the real UI replaces this file. -->
+<h1>llmop admin</h1>
+<div id="login" class="hidden">
+  <form id="login-form"><input type="password" id="pw" placeholder="admin password" autofocus>
+  <button>Log in</button> <span id="login-err" class="err"></span></form>
+</div>
+<div id="main" class="hidden">
+  <button id="logout">Log out</button> <span id="msg"></span>
+  <h2>Connection</h2><div id="status">...</div>
+  <h2>API keys</h2>
+  <form id="new-key">
+    <input id="nk-name" placeholder="name" required>
+    <select id="nk-tier"></select>
+    <input id="nk-note" placeholder="note">
+    <button>Create key</button>
+  </form>
+  <p id="new-secret"></p>
+  <table><thead><tr><th>Name</th><th>Key</th><th>Tier</th><th>State</th><th>Window input / output</th>
+    <th>Cooldown</th><th></th></tr></thead><tbody id="keys"></tbody></table>
+  <h2>Usage</h2><div id="dash">...</div>
+</div>
+<script src="/static/admin.js"></script>
+</body>
+</html>

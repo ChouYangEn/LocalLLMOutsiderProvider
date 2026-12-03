@@ -1,11 +1,7 @@
-"""Web UI layer (``/`` and ``/ui/*``): login page, the account portal (tier, usage
-tables, own API keys, API link, queue) and the admin pages. Session-cookie auth only.
+"""The admin surface: the JSON admin API (``/admin/api/*``) and the admin page (``/``).
+Local listener only; see :mod:`llmop.web.admin` and docs/ADMIN_API.md."""
 
-``build_web_router(state, surface)`` with ``surface`` ``"public"`` (account website,
-no admin writes) or ``"local"`` (console, ``netguard.is_local`` only); ``surface``
-omitted = the v0.1 combined UI (see :mod:`llmop.web.routes`)."""
-
-from .routes import build_web_router
+from .admin import build_admin_router
 from .throttle import LoginThrottle
 
-__all__ = ["build_web_router", "LoginThrottle"]
+__all__ = ["build_admin_router", "LoginThrottle"]

@@ -1,7 +1,7 @@
 """T-R security review: shared fixtures.
 
-``sec`` builds one v0.2 node state (in-memory store, fake LLM through
-``httpx.MockTransport``) and the three listener apps exactly as ``llmop.node`` does
+``sec`` builds one node state (in-memory store, fake LLM through
+``httpx.MockTransport``) and the two listener apps exactly as ``llmop.node`` does
 (``create_app(state=..., surface=...)``), driven in-process with
 ``httpx.ASGITransport`` (TCP peer 127.0.0.1, like cloudflared on the same machine).
 """
@@ -26,7 +26,7 @@ MODEL = "qwen3.5:9b"
 CHAT = {"model": "anything", "messages": [{"role": "user", "content": "Say hello"}]}
 SIG = base64.urlsafe_b64encode(bytes(range(32))).rstrip(b"=").decode()
 BACKEND_SECRET = "sk-backend-SECRET-0123456789"
-PORTS = {"local": 18781, "public_ui": 18780, "public_api": 18782}
+PORTS = {"local": 18781, "public": 18782}
 
 
 def raw_config(**extra) -> dict:
@@ -34,10 +34,8 @@ def raw_config(**extra) -> dict:
         "server": {"access_log": True},
         "backends": [{"name": "ollama", "type": "ollama", "base_url": "http://ollama.test:11434",
                       "max_concurrency": 6, "api_key": BACKEND_SECRET}],
-        "accounts": {"alice": {"password_hash": FAST_HASH, "max_api_keys": 3},
-                     "root": {"password_hash": FAST_HASH, "role": "admin", "tier": "vip3"}},
+        "admin": {"password_hash": FAST_HASH},
         "model": MODEL,
-        "local_account": "root",
         "listeners": dict(PORTS),
     }
     raw.update(extra)
@@ -48,7 +46,6 @@ def raw_config(**extra) -> dict:
 class Node:
     state: Any
     local: httpx.AsyncClient
-    ui: httpx.AsyncClient
     api: httpx.AsyncClient  # base URL already contains the gate
     api_root: httpx.AsyncClient  # no gate
 
@@ -57,7 +54,7 @@ class Node:
         return self.state.api_link.gate
 
     async def aclose(self) -> None:
-        for c in (self.local, self.ui, self.api, self.api_root):
+        for c in (self.local, self.api, self.api_root):
             await c.aclose()
 
 
@@ -70,12 +67,10 @@ async def sec(fake_net):
     cfg = parse_config(raw_config())
     state = build_state(cfg, store=Store(":memory:"), transport=fake_net.transport, scheduler=True)
     local = create_app(state=state, surface="local", port=PORTS["local"])
-    ui = create_app(state=state, surface="public-ui")
-    api = create_app(state=state, surface="public-api")
+    api = create_app(state=state, surface="public")
     base_local = f"http://127.0.0.1:{PORTS['local']}"
-    base_ui = f"http://127.0.0.1:{PORTS['public_ui']}"
-    base_api = f"http://127.0.0.1:{PORTS['public_api']}"
-    node = Node(state, _client(local, base_local), _client(ui, base_ui),
+    base_api = f"http://127.0.0.1:{PORTS['public']}"
+    node = Node(state, _client(local, base_local),
                 _client(api, f"{base_api}/{state.api_link.gate}"), _client(api, base_api))
     try:
         yield node
@@ -84,8 +79,8 @@ async def sec(fake_net):
         await state.router.aclose()
 
 
-async def login(client: httpx.AsyncClient, user: str = "root") -> str:
-    """Log in on ``client``'s surface; returns the CSRF token (cookie kept by the client)."""
-    r = await client.post("/ui/api/login", json={"username": user, "password": PASSWORD})
+async def login(client: httpx.AsyncClient) -> str:
+    """Log in to the admin API; returns the CSRF token (cookie kept by the client)."""
+    r = await client.post("/admin/api/login", json={"password": PASSWORD})
     assert r.status_code == 200, r.text
-    return r.json()["csrf"]
+    return r.json()["csrf_token"]

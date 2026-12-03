@@ -1,35 +1,43 @@
-# LocalLLMOutsiderProvider（`llmop`）v0.2
+# LocalLLMOutsiderProvider（`llmop`）v0.4
 
 第一次用？看 [docs/TUTORIAL.md](docs/TUTORIAL.md)
 
-把自己電腦上的 **Ollama / LM Studio / vLLM / llama.cpp** 分享給少數親友，透過 **Cloudflare 通道**對外，前面加上
-**帳號、API key、等級與用量、排隊**。API 跟 OpenAI 相容。只有**一個模型**：請求裡的 `model` 一律換成 `config.yaml` 設定的那一個。
+把自己電腦上的 **Ollama / LM Studio / vLLM / llama.cpp** 分享給少數親友或自己的 AI agent，透過 **Cloudflare 通道**對外，前面加上
+**API key、每把 key 的用量上限與冷卻、排隊**。API 跟 OpenAI 相容。只有**一個模型**：請求裡的 `model` 一律換成 `config.yaml` 設定的那一個。
 
-完整 CLI 指令說明：[docs/CLI.md](docs/CLI.md)
+完整 CLI 指令說明：[docs/CLI.md](docs/CLI.md)　管理頁的 JSON API：[docs/ADMIN_API.md](docs/ADMIN_API.md)
 
-交付物有兩樣：
+交付物：
 
-1. **伺服器**（`llmop serve`）：閘道＋網頁＋（可選）worker，跑在有 GPU 的那台電腦上。
+1. **伺服器**（`llmop serve`）：管理頁＋API＋（可選）worker，跑在有 GPU 的那台電腦上。**只有一個啟動指令。**
 2. **用戶端外掛**（`llmop client`）：只有**加密模式**才需要，裝在使用者的電腦上。直連（明文）模式的使用者什麼都不用裝，
    用任何 OpenAI 相容工具即可。
-3. **SDK**（`llmop.sdk`，v0.3 起）：給別的程式用，處理通道、API key 與加解密，只要 `[sdk]`（httpx＋cryptography）。
+3. **SDK**（`llmop.sdk`）：給別的程式用，處理 API 連結、API key 與加解密，只要 `[sdk]`（httpx＋cryptography）。
    見下面「給別的程式用（SDK）」與 [docs/SDK.md](docs/SDK.md)。
 
-> 這是給少數人用的小型服務，不是商業級服務。v0.2 還沒在真的 Windows／真的 LLM／真的 cloudflared 上實測過，見
-> [docs/HANDOFF.md](docs/HANDOFF.md)。
+> 這是給少數人用的小型服務，不是商業級服務。只有一個管理員（你），沒有使用者帳號；你在管理頁發 API key。
+> 狀態與待辦見 [docs/HANDOFF.md](docs/HANDOFF.md)。
 
-## 三個入口
+## v0.4 有什麼不同
 
-`llmop serve` 在同一個程式裡開三個入口，**全部只綁 `127.0.0.1`**；對外只靠兩個 Cloudflare 通道：
+- **一個啟動指令**：`llmop serve`（Windows：`Start.bat`）。以前分成「只在本機」與「加通道」兩種啟動，是因為通道只能在啟動時決定，
+  而且 v0.2 還有一個給使用者登入的帳號網站要另外開通道。現在帳號網站拿掉了，通道變成執行中的開關。
+- **本機 API 永遠開著**；**通道**在管理頁（或 `llmop tunnel on|off`）隨時開關，選擇會記住；`--tunnel`／`--no-tunnel` 只影響這一次啟動。
+- **管理頁永遠不經過通道**：通道只指向公開入口（8782），公開入口根本沒有管理頁與 `/admin/api`。
+- **公開 API 一律要 API key。**
+- **每把 key 的上限**是為 AI agent 設計的（一次請求約 10 萬 input tokens），會告訴你還剩多少、什麼時候解除冷卻。
+
+## 兩個入口
+
+`llmop serve` 在同一個程式裡開兩個入口，**全部只綁 `127.0.0.1`**；對外只靠一個 Cloudflare 通道：
 
 | 入口 | 位址 | 誰用 | 有什麼 |
 |---|---|---|---|
-| 本機控制台 | `http://127.0.0.1:8781/` | 只有管理員（這台電腦） | 帳號與等級、GUEST key、通道狀態與「更換 API 連結」、佇列、worker、設定檔；外加**免 key** 的 `http://127.0.0.1:8781/v1` |
-| 帳號網站 | 本機 `127.0.0.1:8780` → 通道 `ui` 的 `https://<ui 主機>` | 有帳號的人 | 登入後：狀態、兩個用量表、自己的 API key（建立／撤銷／逐把選擇是否加密）、**目前的 API 連結** |
-| API 連結 | 本機 `127.0.0.1:8782` → 通道 `api` 的 `https://<api 主機>/<秘密路徑>` | 程式 | `/v1/*`（明文直連）、`/e2e/v1/*`（加密）、`/worker/ws`（遠端 worker） |
+| 本機（永遠開著） | `http://127.0.0.1:8781/` | 只有管理員（這台電腦） | 管理頁（API key、上限、用量、通道開關、設定）、`/admin/api/...`、`http://127.0.0.1:8781/v1`（`server.local_keyless: true` 時免 key） |
+| 公開 API | 本機 `127.0.0.1:8782` → 通道的 `https://<api 主機>/<秘密路徑>` | 程式 | `/v1/*`（明文直連）、`/e2e/v1/*`（加密）、`/worker/ws`（遠端 worker）；**一律要 API key** |
 
 - 秘密路徑是門牌，API key 另外帶（`Authorization: Bearer sk-llop-…`）。路徑不對一律 404。
-- 本機控制台**沒有任何通道指向它**，而且會拒絕帶轉送標頭的請求；外網只能看、不能管理。
+- 通道只指向 8782；8781 **沒有任何通道指向它**，而且會拒絕帶轉送標頭的請求。
 - 公開的 `/v1` 預設不串流（quick tunnel 對 SSE 不穩）：`stream: true` 會收到一個裝著完整回答的 SSE chunk。要開真串流設
   `server.public_stream: true`。本機 `/v1` 一律可以串流。
 
@@ -42,23 +50,22 @@
 不需要先裝 Python。
 
 1. 準備好 LLM：Ollama（`ollama pull qwen3.5:9b`）或 LM Studio（載入模型、開啟本機伺服器）。
-2. 下載 `llmop-0.2.0-windows-x64-portable.zip`，解壓縮到任意資料夾。
-3. 雙擊 `Start.bat`（只在本機）或 `Start-With-Tunnel.bat`（加兩個公開網址；沒有 cloudflared 會問要不要用 winget 安裝）。
-   第一次會問：用哪一種 LLM 伺服器、模型名稱、admin 密碼，然後建立 `config.yaml`。
-4. 瀏覽器打開本機控制台 `http://127.0.0.1:8781/`，用 admin 登入。
+2. 下載 `llmop-0.2.0-windows-x64-portable.zip`（或更新的版本），解壓縮到任意資料夾。
+3. 雙擊 `Start.bat`。第一次會問：用哪一種 LLM 伺服器、模型名稱、管理頁密碼，然後建立 `config.yaml`，打開管理頁。
+4. 在管理頁 `http://127.0.0.1:8781/` 登入，建立 API key；要對外時打開「通道」開關（沒有 cloudflared 的話，
+   `Start-With-Tunnel.bat` 會問要不要用 winget 安裝）。
 
 | 檔案 | 用途 |
 |---|---|
-| `Start.bat` | 啟動整個節點，打開本機控制台（通道依 `config.yaml`） |
-| `Start-With-Tunnel.bat` | 同上，並強制開兩個通道 |
+| `Start.bat` | 唯一的啟動檔：啟動 llmop，打開管理頁（通道照上次的選擇；`Start.bat --tunnel` 這次直接開） |
+| `Start-With-Tunnel.bat` | 等於 `Start.bat --tunnel`，另外檢查並協助安裝 cloudflared |
 | `Rotate-API-Link.bat` | 更換 API 連結（可加 `--change-host`、`--grace 600`） |
-| `Add-User.bat` | 新增帳號 |
 | `Check.bat` | 檢查設定與 LLM 連線 |
 | `Start-Worker.bat` | 加密模式：只跑 worker 的另一台電腦 |
 | `Start-Client-Proxy.bat` | 加密模式：使用者那一側的本機代理 |
 | `Command-Prompt.bat` | 可以直接打 `llmop …` 指令的視窗 |
 
-> **警告：資料夾裡的 `data\` 含私鑰。** 資料庫（API key 雜湊、帳號用量）在 `data\`，worker 與用戶端的**私鑰**在
+> **警告：資料夾裡的 `data\` 含私鑰。** 資料庫（API key 雜湊、用量）在 `data\`，worker 與用戶端的**私鑰**在
 > `data\llmop_home\`。不要上傳、分享、放進雲端同步資料夾；更新版本時把 `config.yaml` 與整個 `data\` 複製到新資料夾。
 
 ### 已經有 Python（3.11 以上）
@@ -72,32 +79,30 @@ llmop init --backend-type ollama --model qwen3.5:9b
 ```
 
 ```bash
-llmop serve --tunnel --open
+llmop serve --open
 ```
 
-`llmop init` 建立 `config.yaml` 並設定 admin 密碼。用 LM Studio 的話：
+`llmop init` 建立 `config.yaml` 並設定管理頁密碼（之後用 `llmop set-password` 改）。用 LM Studio 的話：
 
 ```bash
 llmop init --backend-type lmstudio --backend-url http://localhost:1234 --model <模型名稱>
 ```
 
 LM Studio 的埠號以 LM Studio 自己顯示的為準（預設 1234，也可能是別的，例如 1235），所以 `--backend-url` 要照實填；
-不填會用預設值，之後 `llmop check` 連不上就是埠號不對。不加 `--tunnel` 時，通道依
-`tunnels.ui.enabled`／`tunnels.api.enabled`；`--no-tunnel` 則完全不開。`[server]` 是伺服器本體（v0.3 起要明寫）；
+不填會用預設值，之後 `llmop check` 連不上就是埠號不對。通道：管理頁的開關、`llmop tunnel on`／`llmop tunnel off`（對執行中的 llmop），
+或啟動時 `llmop serve --tunnel`／`--no-tunnel`（只影響這一次）。`[server]` 是伺服器本體；
 `[secure]` 是加密模式要的套件，只用直連可以省略。
 worker 與用戶端的私鑰放在 `$LLMOP_HOME`（預設 `~/.llmop`），同樣不能外流。
 
 ### 啟動後換後端、換模型（不用重啟）
 
-在本機控制台 `http://127.0.0.1:8781/` 的「LLM 後端」區塊：看目前的類型、網址與模型；改類型（ollama／lmstudio／vllm／llamacpp／openai）
-與網址 → 按「列出模型」（LM Studio、Ollama 會標出哪些已載入）→ 選「沿用目前設定」或挑一個模型 → 按「啟用」。
-它會用保留註解的方式寫進 `config.yaml`，立刻生效，不必重啟。只有本機控制台的管理員登入看得到；外網入口沒有這一區。
-「啟用」只改設定。按「載入模型」會請 Ollama／LM Studio 現在就把選的模型載入記憶體（大模型可能要幾分鐘；
-不改設定檔）；vLLM、llama.cpp 在啟動時就決定模型，不能從這裡載入。LM Studio 要開著「Just-in-Time model loading」。
+在管理頁的設定區：改類型（ollama／lmstudio／vllm／llamacpp／openai）與網址 → 列出模型 → 選一個 → 儲存。
+它會用保留註解的方式寫進 `config.yaml`，立刻生效，不必重啟（API：`PATCH /admin/api/settings`、`GET /admin/api/backend/models`）。
+「載入模型」會請 Ollama／LM Studio 現在就把選的模型載入記憶體；vLLM、llama.cpp 在啟動時就決定模型，不能從這裡載入。
 
 ### 直連模式（明文）
 
-上面那樣啟動就是直連模式。使用者拿 **API 連結＋API key** 就能用任何 OpenAI 相容工具：
+使用者拿 **API 連結＋API key** 就能用任何 OpenAI 相容工具：
 
 ```python
 from openai import OpenAI
@@ -106,7 +111,7 @@ print(client.chat.completions.create(model="any", messages=[{"role": "user", "co
 ```
 
 端點：`GET /v1/models`（只有一筆）、`POST /v1/chat/completions`、`POST /v1/completions`、`POST /v1/embeddings`、`GET /v1/me`
-（等級、NORMAL／LOW、兩個用量表的剩餘量與重置時間、排隊位置）。錯誤格式跟 OpenAI 一樣，429 會帶 `Retry-After`。
+（這把 key 的等級、上限、剩餘量與冷卻時間）。錯誤格式跟 OpenAI 一樣，429 會帶 `Retry-After` 與 `x-ratelimit-*`。
 直連的內容閘道與 Cloudflare 都看得到。
 
 ### 加密模式
@@ -116,44 +121,53 @@ print(client.chat.completions.create(model="any", messages=[{"role": "user", "co
 1. 伺服器的 `config.yaml` 設 `roles: [gateway, worker]`，執行一次 `llmop worker init`，確認 `~/.llmop/worker/config.json`
    （免安裝版是 `data\llmop_home\worker\config.json`）的 `backends` 指向你的 LLM，重新啟動 `llmop serve`。
    worker 也可以放在另一台電腦（`Start-Worker.bat` 或 `llmop worker run`），步驟見 [docs/secure/DEPLOY.md](docs/secure/DEPLOY.md)。
-2. 記下 worker 印出的 `public_key`（`llmop worker show-key`），用閘道以外的管道交給使用者。
-3. 使用者：`llmop client keygen` → 在帳號網站建立 key，「加密」選「必須加密」並貼上簽章公鑰 → 建立
-   `~/.llmop/client/config.json`（`gateway_url` 是 API 連結、`api_key`、`pinned_workers`）→ `llmop client proxy`。
-4. 程式指向 `http://127.0.0.1:8788/v1`。
+2. 記下 worker 的指紋（`llmop worker show-key`，管理頁的 worker 區也看得到），用閘道以外的管道交給使用者。
+3. 使用者：`llmop client prepare --profile home` 印出簽章公鑰 → 交給你 → 你在管理頁建立 key，「加密」選「必須加密」
+   （`encryption: required`）並貼上公鑰 → 把 API 連結與 key 交給使用者 →
+   `llmop client add --profile home --api-link <API 連結> --fingerprint <worker 指紋>`。
+   舊的單一設定檔＋代理（`llmop client keygen`、`llmop client proxy`）也照樣可用。
+4. 程式用 SDK，或指向代理 `http://127.0.0.1:8788/v1`。
 
 細節、金鑰輪替與錯誤碼：[docs/secure/README.md](docs/secure/README.md)、[docs/secure/DEPLOY.md](docs/secure/DEPLOY.md)。
 
 ## 怎麼發 key
 
-- **帳號**：`llmop add-user friend1`（或 `Add-User.bat`；`--generate` 產生隨機密碼）。等級寫在 `config.yaml`：
-  `accounts.friend1.tier: normal`（`vip3`／`vip2`／`vip1`／`normal`），存檔就生效。把帳號網站網址與密碼交給對方。
-- **帳號的 key**：對方登入帳號網站，在「我的 API 金鑰」自己建立；每把 key 選「加密：可選／必須加密」。key **只顯示一次**。
-  預設每個帳號一把（`max_api_keys` 可放寬）。管理員可以在本機控制台撤銷任何 key（或 `llmop keys`、`llmop revoke-key ID`）。
-- **GUEST（臨時）key**：沒有帳號的人。在本機控制台「GUEST 金鑰」發：標籤、總額（預設 50,000 tokens）、到期天數、是否加密、
-  是否每週重置。把 **API 連結＋key** 交給對方，對方用 `GET <API 連結>/v1/me` 查剩餘量。用完或到期後回 401。
+- 管理頁的「API 金鑰」：名稱、等級（tier）、可選的自訂上限、加密（可選／必須加密）、到期時間。key **只顯示一次**。
+  也可以用指令：`llmop create-key bob --tier standard`、`llmop keys`、`llmop set-key`、`llmop revoke-key ID`。
+- 每把 key 可以暫停（`enabled: false`，回 403 `key_disabled`）、改等級、改上限、重設用量、撤銷。
+- 把 **API 連結＋key** 交給對方；對方用 `GET <API 連結>/v1/me` 查剩餘量與冷卻。
 
-## 等級與用量（6 行）
+## 每把 key 的上限與冷卻
 
-- 等級：VIP III、VIP II（不設用量表）→ VIP I → NORMAL（預設）→ GUEST；排隊時依這個順序，同級輪流。
-- 兩個用量表：「1.5 小時用量」是會慢慢回水的桶（NORMAL 80,000 tokens，90 分鐘從空到滿），「每週用量」每週日 04:00 重置（NORMAL 1,000,000）。
-- NORMAL 的桶見底會變 **LOW**（排在所有人後面），桶回到 25% 自動回 NORMAL；VIP I 見底只降到 NORMAL 的順位。
-- GUEST 每把 key 有總額，預設不重置；桶見底回 429 等回水。
-- 全域同時名額 `queue.slots` 預設 6，必須配合 LLM 伺服器真正的平行數與 context（LM Studio／llama.cpp 會平分 context）。
-- 用量在請求結束後才記帳；所有數字都在 `config.yaml` 的 `tiers`／`usage`／`queue`，規則見 [docs/plan/TIERS_AND_USAGE_RULES.md](docs/plan/TIERS_AND_USAGE_RULES.md)。
+上限以「每把 key」計，在 5 小時的滑動視窗內計算（`limits.window_hours`），input 與 output tokens 分開算：
 
-## 兩個通道與更換 API 連結
+| 等級 | 每分鐘請求 | 同時 | input / 5 小時 | output / 5 小時 | 排隊順位 |
+|---|---|---|---|---|---|
+| light | 10 | 1 | 2,000,000 | 200,000 | 4 |
+| **standard**（預設） | 30 | 2 | 8,000,000 | 600,000 | 3 |
+| vip | 60 | 4 | 30,000,000 | 2,000,000 | 2 |
+| unlimited | 不限 | 不限 | 不限 | 不限 | 1 |
 
-- 通道 `ui`（帳號網站）幾乎不重啟；通道 `api`（API 連結）可以隨時換掉，兩者互不影響。
-- quick tunnel 的網址在每次啟動 cloudflared 時都會變；帳號網站的網址變了，要另外通知使用者（LINE 等）。要固定網址，在
-  `tunnels.ui`／`tunnels.api` 設 `mode: named`、`token`、`public_url`。
-- `llmop serve` 啟動時主控台只印**遮罩過的** API 連結（主機名＋秘密路徑前 3 個字，例如 `https://<api 主機>/k7Q…/v1`），
-  也不印本機 `/v1` 那一行；主控台的輸出常被導進紀錄檔，所以完整連結不出現在那裡。看完整的 API 連結：
+- 為什麼是這些數字：AI agent 每次請求會重送整段 context，約 **10 萬 input tokens**、只有 1–2 千 output tokens；
+  忙碌的 agent 每小時 30–100 次請求。standard 在 5 小時內約可送 80 次滿 context 的請求。本機 GPU 每秒約產生 30–60 tokens，
+  5 小時不停約 50–100 萬 output tokens，所以 output 上限比 input 小得多（讀 prompt 比產生 token 快很多）。完整理由見
+  [docs/ADMIN_API.md](docs/ADMIN_API.md)「Limits and cooldown」。
+- 超過上限：429，`code` 是 `tokens_limit_exceeded` 或 `rate_limit_exceeded`，`Retry-After` 告訴你幾秒後解除；
+  管理頁與 `/v1/me` 顯示剩餘量與解除時間（cooldown `until`）。
+- 等級在 `config.yaml` 的 `limits.tiers` 改；單一把 key 的例外用管理頁的自訂上限。全域同時名額 `queue.slots` 要配合 LLM 伺服器真正的平行數。
+
+## 通道與更換 API 連結
+
+- 只有一個通道，指向公開入口 8782。在管理頁或 `llmop tunnel on|off` 開關；`llmop tunnel status` 看狀態。
+- quick tunnel 的網址在每次啟動 cloudflared 時都會變。要固定網址，設 `tunnel.mode: named`、`tunnel.token`、`tunnel.public_url`。
+- `llmop serve` 啟動時主控台只印**遮罩過的** API 連結（主機名＋秘密路徑前 3 個字）；主控台的輸出常被導進紀錄檔，所以完整連結不出現在那裡。
+  看完整的 API 連結：
 
 ```bash
 llmop tunnel show-api
 ```
 
-- 更換（舊連結立刻失效，**API key 不受影響**；使用者登入帳號網站就看得到新連結，程式改一個 `base_url` 即可）：
+- 更換（舊連結立刻失效，**API key 不受影響**；程式改一個 `base_url` 即可）：
 
 ```bash
 llmop tunnel rotate-api
@@ -163,16 +177,8 @@ llmop tunnel rotate-api
 llmop tunnel rotate-api --change-host --grace 600
 ```
 
-  `--change-host` 連主機名一起換（只重啟通道 `api`，要有執行中的 `llmop serve`）；`--grace 600` 讓舊連結再通 10 分鐘。
-  本機控制台與 `Rotate-API-Link.bat` 做的是同一件事。每次更換都會留稽核紀錄。
-
-### 自動定期更換 API 連結（本機控制台）
-
-在本機控制台（`127.0.0.1:8781`）的「API 連結自動更換」可以自己填更換週期（數字＋小時／天，可填小數，例如 3.5 天；`0` = 關閉）
-和舊連結的寬限期（必須比週期短）。儲存設定後會從現在重新計時，立即生效，不用重啟。
-「延期」可以不斷往後延；「立即更換」馬上換並重新計時。手動、`llmop tunnel rotate-api`、自動更換都會讓計時重來。
-只換秘密路徑：用 quick tunnel 時，主機名在 cloudflared 重啟時仍會變，所以週期只有在具名通道（named tunnel）下才準。
-需要 `llmop serve` 在執行才會自動更換；關機錯過期限，下次啟動後一分鐘內會補換。
+  `--change-host` 連主機名一起換（要有執行中的 `llmop serve`）；`--grace 600` 讓舊連結再通 10 分鐘。
+  管理頁與 `Rotate-API-Link.bat` 做的是同一件事；管理頁也可以設定自動定期更換。每次更換都會留稽核紀錄。
 
 ## 給別的程式用（SDK）
 
@@ -184,11 +190,11 @@ pip install "localllm-outsider-provider[sdk] @ https://github.com/ChouYangEn0401
 
 這個套件不在 PyPI 上，所以一定要寫 GitHub Release 的 wheel 網址（只寫套件名會裝不到）。
 
-使用者先在自己的電腦用終端機建一個設定檔（密碼、key 都是提示輸入）：
+使用者先在自己的電腦用終端機建一個設定檔（key 是提示輸入）：
 
-- 有帳號：`llmop client enroll --account-url https://<帳號網站> --user <帳號> --fingerprint <worker 指紋> --profile home`
-  ——在本機產生金鑰對、只上傳公鑰、建一把「必須加密」的 key、核對並釘選 worker 指紋。
-- 只有一把 key（GUEST）：`llmop client add-plain --profile tiny --api-link https://<api 主機>/<秘密路徑>`。
+- 加密：`llmop client prepare --profile home`（印出簽章公鑰，交給管理員建立「必須加密」的 key）→
+  `llmop client add --profile home --api-link https://<api 主機>/<秘密路徑> --fingerprint <worker 指紋>`。
+- 明文：`llmop client add-plain --profile tiny --api-link https://<api 主機>/<秘密路徑>`。
 
 程式裡：
 
@@ -206,8 +212,9 @@ API 連結換了會回 `link_changed`（「API 連結已更換，請向服務提
 
 本專案不改 SYNOX。以下是擁有者在 SYNOX 設定裡要做的事，三種擇一：
 
-1. **同一台電腦，免 key**：SYNOX 的 LLM 設定 `kind: local`、`server: other`、`base_url: http://127.0.0.1:8781`
-   （要求含 `/v1` 時填 `http://127.0.0.1:8781/v1`），API key 欄位必填就隨便填。用量記在 `local_account`（預設 admin）。
+1. **同一台電腦**：SYNOX 的 LLM 設定 `kind: local`、`server: other`、`base_url: http://127.0.0.1:8781`
+   （要求含 `/v1` 時填 `http://127.0.0.1:8781/v1`）。`server.local_keyless: true` 時 API key 欄位隨便填（用量記在「local」）；
+   否則填一把 key，用量與上限就算在那把 key 上。
 2. **直連，經 API 連結**：用 `openai_compat`，`base_url: https://<api 主機>/<秘密路徑>/v1`，API key 填一把「加密：可選」的
    `sk-llop-…`。更換 API 連結後要改 `base_url`。公開入口預設不串流，SYNOX 若要求串流會收到一個完整的 chunk。
 3. **加密，經用戶端外掛**：在 SYNOX 那台電腦跑 `llmop client proxy`（設定見上面「加密模式」），SYNOX 設
@@ -218,31 +225,32 @@ API 連結換了會回 `link_changed`（「API 連結已更換，請向服務提
 
 | 指令 | 用途 |
 |---|---|
-| `llmop init` | 建立 `config.yaml` 和 admin 密碼（`--backend-type`、`--backend-url`、`--model`） |
-| `llmop serve` | 啟動整個節點（`--tunnel`／`--no-tunnel`、`--worker`／`--no-worker`、`--open`） |
+| `llmop init` | 建立 `config.yaml` 和管理頁密碼（`--backend-type`、`--backend-url`、`--model`） |
+| `llmop serve` | 唯一的啟動指令（`--tunnel`／`--no-tunnel`、`--worker`／`--no-worker`、`--open`） |
+| `llmop set-password` | 改管理頁密碼 |
 | `llmop check` | 檢查設定和 LLM 是否連得上 |
-| `llmop add-user NAME` | 新增帳號；`llmop set-password NAME` 改密碼 |
-| `llmop usage` / `llmop keys` / `llmop revoke-key ID` | 看用量、key，撤銷 key |
+| `llmop keys` / `llmop create-key NAME` / `llmop set-key` / `llmop revoke-key ID` | 管理 API key（跟管理頁一樣） |
+| `llmop usage` | 每把 key 的用量與冷卻 |
+| `llmop tunnel on` / `off` / `status` | 開關執行中 llmop 的通道 |
 | `llmop tunnel show-api` / `llmop tunnel rotate-api` | 看、更換 API 連結 |
-| `llmop audit exposure` / `llmop audit canary` | 對外公開前的自我檢查：該擋的都擋住、對話內容沒有進資料或紀錄（[docs/CLI.md](docs/CLI.md) 3.12） |
+| `llmop audit exposure` / `llmop audit canary` | 對外公開前的自我檢查：該擋的都擋住、對話內容沒有進資料或紀錄（[docs/CLI.md](docs/CLI.md)） |
 | `llmop worker init` / `llmop worker run` | 加密模式的 worker |
-| `llmop client keygen` / `llmop client proxy` | 加密模式的用戶端外掛（v0.2 的單一設定檔） |
-| `llmop client enroll` / `add-plain` / `profiles` / `set-link` / `pin` / `self-check` / `revoke` / `forget` | SDK 的設定檔（[docs/SDK.md](docs/SDK.md)） |
+| `llmop client keygen` / `llmop client proxy` | 加密模式的用戶端外掛（單一設定檔） |
+| `llmop client prepare` / `add` / `add-plain` / `profiles` / `set-link` / `pin` / `self-check` / `forget` | SDK 的設定檔（[docs/SDK.md](docs/SDK.md)） |
 
 全域選項 `-c PATH` 指定設定檔（預設 `$LLMOP_CONFIG` 或 `config.yaml`）。範例設定見 [config.example.yaml](config.example.yaml)。
 
 ## 一定要知道的限制
 
 - **非串流請求超過約 100 秒會被 Cloudflare 回 524。** 加密模式自動改用輪詢；直連的長回答請開 `server.public_stream` 或縮短 `max_tokens`。
-- **Ollama 預設 context 很小**，超過會靜默截斷前面的內容：在 Ollama 那邊設 `OLLAMA_CONTEXT_LENGTH=8192`。LM Studio 回
-  「Context size has been exceeded」時，閘道轉成 400 `context_length_exceeded`；完整處理排在 v0.3。
-- **加密模式在 v0.2 不做真串流**（代理送一個完整的 chunk）。
-- **不要把 LLM 伺服器（11434、1234，或你的 LM Studio 埠號）或本機控制台（8781）對外。** 只用 `llmop serve` 自己開的兩個通道。
-- **`image_url` 沒有過濾（v0.3 才處理）。** 閘道原樣轉送訊息裡的 `image_url`；如果你的後端（例如 vLLM、部分 LM Studio
-  版本）會自己去下載網址，持有 key 的人就能讓後端去連你內網的網址（SSRF）。v0.2 請用不會抓遠端圖片的後端，或只發 key 給信任的人。
-- **VIP 帳號的 API 金鑰只能在本機控制台建立**（AI 預設，R-10）：VIP 沒有或只有很高的用量上限，帳號網站（外網）拒絕 VIP I／II／III 建立 key；一般帳號照常在帳號網站自己建立。
+- **Ollama 預設 context 很小**，超過會靜默截斷前面的內容：agent 用途（約 10 萬 tokens）要在 Ollama 那邊把
+  `OLLAMA_CONTEXT_LENGTH` 設大，並確認模型與顯示卡記憶體撐得住。LM Studio 回「Context size has been exceeded」時，閘道轉成 400 `context_length_exceeded`。
+- **加密模式不做真串流**（代理送一個完整的 chunk）。
+- **不要把 LLM 伺服器（11434、1234，或你的 LM Studio 埠號）或本機入口（8781）對外。** 只用 llmop 自己的通道。
+- **`image_url` 沒有過濾（排在 v0.3 之後處理）。** 閘道原樣轉送訊息裡的 `image_url`；如果你的後端（例如 vLLM、部分 LM Studio
+  版本）會自己去下載網址，持有 key 的人就能讓後端去連你內網的網址（SSRF）。請用不會抓遠端圖片的後端，或只發 key 給信任的人。
 - **更換 API 連結後，別台電腦的 worker 要改設定。** 它們的 `gateway_url` 是 `wss://<API 連結>/worker/ws`；經由舊連結連入的 worker 在舊連結失效時會被切斷（本機的 worker 不受影響）。
-- Docker 檔案是 v0.1 時代的，還沒有為 v0.2 更新（[docs/HANDOFF.md](docs/HANDOFF.md)）；CI 已改成 Python 3.11／3.12、裝 `[dev,secure]`。
+- Docker 檔案還沒有為 v0.4 更新（[docs/HANDOFF.md](docs/HANDOFF.md)）。
 
 ## 安全邊界
 
@@ -286,8 +294,7 @@ python -m venv .venv
 .venv/bin/python scripts/build_portable.py
 ```
 
-文件：[交接文件](docs/HANDOFF.md)（狀態、v0.3 待辦、發版方式）· [加密模式](docs/secure/README.md) ·
-[等級與用量規則](docs/plan/TIERS_AND_USAGE_RULES.md) · [合併計畫（決策表在第 10 節）](docs/plan/MERGE_PLAN.md)
+文件：[交接文件](docs/HANDOFF.md)（狀態、待辦、發版方式）· [管理頁 API](docs/ADMIN_API.md) · [加密模式](docs/secure/README.md)
 
 ## License
 

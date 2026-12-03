@@ -12,7 +12,7 @@ from llmop.config import parse_config
 ROOT = Path(__file__).resolve().parents[1]
 WIN = ROOT / "scripts" / "windows"
 DOCKER = ROOT / "docker"
-BATS = ["_env.bat", "Setup.bat", "Start.bat", "Start-With-Tunnel.bat", "Add-User.bat", "Check.bat"]
+BATS = ["_env.bat", "Setup.bat", "Start.bat", "Start-With-Tunnel.bat", "Check.bat"]
 COMPOSE = ["compose.ollama.yml", "compose.vllm.yml", "compose.host-ollama.yml"]
 
 
@@ -38,7 +38,7 @@ def test_scripts_call_the_right_commands():
     for needle in ("py -%%V", "3.13 3.12 3.11 3.10", "-m venv", "pip install", "-e", r"dist\*.whl",
                    "-m llmop init"):
         assert needle in setup
-    assert "add-user" in (WIN / "Add-User.bat").read_text(encoding="ascii")
+    assert not (WIN / "Add-User.bat").exists()  # no user accounts in v0.4
     assert "llmop check" in (WIN / "Check.bat").read_text(encoding="ascii")
 
 
@@ -84,7 +84,8 @@ def test_docker_config_example_is_valid():
     assert cfg.backends[0].base_url == "http://ollama:11434"
     assert "172.16.0.0/12" in cfg.server.trusted_proxies
     assert cfg.tunnel.enabled is False
-    assert cfg.accounts["admin"].password_hash.startswith("REPLACE_ME")
+    assert cfg.admin.password_hash.startswith("REPLACE_ME")
+    assert cfg.warnings == []
 
 
 def test_dockerfile_essentials():
@@ -127,7 +128,7 @@ def test_release_workflow():
 # ------------------------------------------------------------------ v0.2 packaging
 PORTABLE = WIN / "portable"
 PORTABLE_BATS = ["_env.bat", "_first_run.bat", "Start.bat", "Start-With-Tunnel.bat", "Start-Worker.bat",
-                 "Start-Client-Proxy.bat", "Rotate-API-Link.bat", "Add-User.bat", "Check.bat",
+                 "Start-Client-Proxy.bat", "Rotate-API-Link.bat", "Check.bat",
                  "Command-Prompt.bat"]
 
 

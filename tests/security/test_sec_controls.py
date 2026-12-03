@@ -22,7 +22,6 @@ import pytest
 
 from llmop import netguard
 from llmop.apilink import ApiLink
-from llmop.auth import usage_username
 from llmop.config import TunnelSettings
 from llmop.netguard import clean_log, redact_path
 from llmop.store import Store
@@ -92,24 +91,25 @@ def test_gate_file_is_private_and_only_hashes_in_the_database(tmp_path):
 
 
 # --------------------------------------------------------------------------- GUEST identity
-async def test_guest_key_has_one_identity_on_direct_and_encrypted_paths(sec):
-    """Usage rows and the queue use ``guest:<key id>`` on /v1 and /e2e/v1 alike."""
+async def test_key_has_one_identity_on_direct_and_encrypted_paths(sec):
+    """Usage rows and the queue use the key id on /v1 and /e2e/v1 alike."""
     from llmop.secure.api import SecureContext, _settle
     from llmop.secure.hub import Hub, Job
 
-    gkey, rec = sec.state.store.create_guest_key("visitor")
-    r = await sec.api.post("/v1/chat/completions", json=CHAT, headers={"Authorization": f"Bearer {gkey}"})
+    key, rec = sec.state.store.create_api_key(name="visitor")
+    r = await sec.api.post("/v1/chat/completions", json=CHAT, headers={"Authorization": f"Bearer {key}"})
     assert r.status_code == 200, r.text
-    me = (await sec.api.get("/v1/me", headers={"Authorization": f"Bearer {gkey}"})).json()
-    assert me["tier"] == "guest" and me["username"] is None
+    me = (await sec.api.get("/v1/me", headers={"Authorization": f"Bearer {key}"})).json()
+    assert me["key"]["id"] == rec.id and me["admin"] is False
 
     ctx = SecureContext(sec.state, Hub(10), 1)
-    lease = sec.state.quota.acquire(None, rec)
+    lease = sec.state.quota.acquire(rec)
     job = Job(api_key_id=rec.id, request_id="r1", key_id="k", model="m", started_at=0.0)
     job.relayed, job.usage, job.finished_at = True, (3, 4), 1.0
-    _settle(ctx, rec, None, lease)(job)
-    names = {row["username"] for row in sec.state.store.recent_usage(None)}
-    assert names == {f"guest:{rec.id}"} == {usage_username(None, rec)}
+    _settle(ctx, rec, lease)(job)
+    rows = sec.state.store.recent_usage(None)
+    assert {row["username"] for row in rows} == {rec.id}
+    assert {row["key_id"] for row in rows} == {rec.id}
 
 
 # --------------------------------------------------------------------------- client proxy (6.2-a)
@@ -241,7 +241,7 @@ def test_tunnel_url_is_visible_only_after_it_is_persisted(tmp_path):
         def kv_get(self, k):
             return None
 
-    mgr = TunnelManager(TunnelSettings(enabled=True), f"http://127.0.0.1:{PORTS['public_api']}",
+    mgr = TunnelManager(TunnelSettings(enabled=True), f"http://127.0.0.1:{PORTS['public']}",
                         SpyStore(), tmp_path, out=lambda s: None, name="api",
                         on_url=lambda u: seen.append(("cb", (tmp_path / "api_tunnel_url.txt").read_text())))
     mgr._publish("https://x-y.trycloudflare.com")
