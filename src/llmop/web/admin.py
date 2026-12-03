@@ -36,6 +36,12 @@ if TYPE_CHECKING:
 log = logging.getLogger("llmop.admin")
 
 STATIC_DIR = Path(__file__).parent / "static"
+STATIC_TYPES = {
+    ".js": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".html": "text/html; charset=utf-8",
+}
 PREFIX = "/admin/api"
 MAX_JSON = 256 * 1024
 CSRF_HEADER = "x-csrf-token"
@@ -376,7 +382,10 @@ def build_admin_router(state: AppState) -> APIRouter:
         path = (STATIC_DIR / name).resolve()
         if STATIC_DIR.resolve() not in path.parents or not path.is_file():
             raise AdminError(404, "not_found", "No such file.")
-        return FileResponse(path, headers={"Cache-Control": "no-cache", **PAGE_HEADERS})
+        # explicit types: on Windows mimetypes reads the registry, which can map .js to
+        # text/plain and break scripts under X-Content-Type-Options: nosniff
+        return FileResponse(path, media_type=STATIC_TYPES.get(path.suffix.lower()),
+                            headers={"Cache-Control": "no-cache", **PAGE_HEADERS})
 
     # ------------------------------------------------------------ auth
     @router.get(PREFIX + "/session")

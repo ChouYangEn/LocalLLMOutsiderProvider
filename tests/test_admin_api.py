@@ -266,3 +266,17 @@ def test_unknown_endpoint_and_public_surface(stack):
     assert pub.get(API + "/session").status_code == 404
     assert pub.get(f"/{st.api_link.gate}/admin/api/session").status_code == 404
     assert pub.post(f"/{st.api_link.gate}/v1/chat/completions", json=CHAT).status_code == 401
+
+
+def test_static_types_ignore_system_mime_map(stack, monkeypatch):
+    """A broken system map (Windows registry: .js -> text/plain) must not change the
+    Content-Type: under nosniff the browser would refuse the scripts."""
+    import mimetypes
+
+    monkeypatch.setattr(mimetypes, "guess_type", lambda *a, **k: ("text/plain", None))
+    _, c = stack
+    for name, want in (("admin.js", "text/javascript"), ("app.css", "text/css")):
+        r = c.get("/static/" + name)
+        assert r.status_code == 200
+        assert r.headers["content-type"].startswith(want), (name, r.headers["content-type"])
+        assert r.headers["x-content-type-options"] == "nosniff"
