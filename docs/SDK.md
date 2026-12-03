@@ -9,7 +9,7 @@ SDK 只需要 `httpx` 與 `cryptography`，`import llmop.sdk` 不會載入 fasta
 ## 1. 安裝
 
 ```bash
-pip install "localllm-outsider-provider[sdk] @ https://github.com/ChouYangEn0401/LocalLLMOutsiderProvider/releases/download/v0.4.0a1/localllm_outsider_provider-0.4.0a1-py3-none-any.whl"
+pip install "localllm-outsider-provider[sdk] @ https://github.com/ChouYangEn0401/LocalLLMOutsiderProvider/releases/download/v0.4.0a2/localllm_outsider_provider-0.4.0a2-py3-none-any.whl"
 ```
 
 這個套件不在 PyPI 上，所以一定要寫 GitHub Release 的 wheel 網址（只寫套件名會裝不到）。
@@ -206,6 +206,12 @@ class SdkError(Exception):
 
 `Profile` 是唯讀的設定檔內容（`name`、`api_link`、`transport`、`encryption`、`pinned_workers`、`status`…），
 `api_key` 不出現在 repr。
+
+### 0.4.0a2 的說明
+
+SDK 沒有任何改動（公開介面、設定檔、key 格式都一樣）。唯一看得到的差別在伺服器端：管理員可以替 key 設「可用模型」，
+`Client.models()` 回傳的就是這把 key 能用的模型（沒設＝全部，跟以前一樣）；請求不在清單內的模型會得到
+`404 model_not_found`（加密路徑是 `model_unavailable`），跟其他「模型不存在」的錯誤同一種例外。
 
 ## 9. 這一版不做
 

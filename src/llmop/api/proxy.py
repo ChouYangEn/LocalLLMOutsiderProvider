@@ -33,7 +33,7 @@ from starlette.types import Receive, Scope, Send
 
 from ..backends import BackendAdapter, BackendError, ModelNotFound
 from ..backends.base import context_error, error_fields, is_context_overflow, parse_upstream_error
-from ..quota import Lease, QuotaDenied, subject_of
+from ..quota import Lease, QuotaDenied, default_model, model_allowed, subject_of
 from ..scheduler import TIERS as QUEUE_TIERS
 from ..scheduler import QueueFull, QueueTimeout
 from ..store import ApiKey, UsageEvent
@@ -354,11 +354,17 @@ async def _forward(
     started = time.monotonic()
     cfg = state.config
     single = (getattr(cfg, "model", "") or "").strip()
+    fallback = None if single else default_model(key)
+    if fallback and isinstance(body, dict) and not body.get("model"):
+        body = {**body, "model": fallback}  # pass-through: the key's first allowed model
     _validate(endpoint, body, need_model=not single)
     body = dict(body)  # we modify it; the caller's dict stays untouched
     if single:
         body["model"] = single  # one model for everybody (DISPATCH 3)
     model: str = body["model"]
+    if not model_allowed(key, model):  # per-key allowlist; checked before any quota use
+        raise ApiError(404, f"The model '{model}' does not exist or you do not have "
+                       "access to it.", code="model_not_found", param="model")
     wants_stream = endpoint != "embeddings" and body.get("stream") is True
     stream = wants_stream and stream_ok
 

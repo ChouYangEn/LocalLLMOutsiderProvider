@@ -140,10 +140,10 @@ def _load_build_portable():
     return mod
 
 
-def test_version_is_0_4_0a1():
+def test_version_is_0_4_0a2():
     import llmop
 
-    assert llmop.__version__ == "0.4.0a1"
+    assert llmop.__version__ == "0.4.0a2"
     py = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     assert "llmop.gateway" not in py  # the B gateway package was removed in v0.2
     assert 'secure = ["cryptography' in py and "aiohttp" in py and "websockets" in py

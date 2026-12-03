@@ -1,4 +1,4 @@
-# Admin API (v0.4.0a1)
+# Admin API (v0.4.0a2)
 
 The admin page is a static page served at `http://127.0.0.1:8781/` that talks only to
 the JSON API described here. Everything the page can do goes through these endpoints,
@@ -70,7 +70,7 @@ No auth.
 
 ```json
 {"logged_in": true, "csrf_token": "Zk3...", "expires_at": 1764800000.0,
- "password_set": true, "version": "0.4.0a1"}
+ "password_set": true, "version": "0.4.0a2"}
 ```
 
 When logged out: `logged_in: false`, `csrf_token: null`, `expires_at: null`.
@@ -104,7 +104,7 @@ Query: `probe=0` skips asking the backend (faster; `backend.ok` is then `null`).
 
 ```json
 {
-  "version": "0.4.0a1", "now": 1764790000.0, "started_at": 1764780000.0, "uptime_seconds": 10000,
+  "version": "0.4.0a2", "now": 1764790000.0, "started_at": 1764780000.0, "uptime_seconds": 10000,
   "local": {"admin_url": "http://127.0.0.1:8781/", "base_url": "http://127.0.0.1:8781",
             "v1_url": "http://127.0.0.1:8781/v1", "keyless": true, "streaming": true},
   "public": {"listener": "http://127.0.0.1:8782",
@@ -171,6 +171,7 @@ Automatic rotation. Request `{"interval_seconds": 86400, "grace_seconds": 600}`
   "state": "active", "enabled": true,
   "tier": "standard", "effective_tier": "standard",
   "custom_limits": {"requests_per_minute": 10},
+  "models": [],
   "limits": {"requests_per_minute": 10, "max_concurrent": 2,
              "input_tokens_per_window": 8000000, "output_tokens_per_window": 600000,
              "requests_per_window": 0, "max_output_tokens": 0, "priority": 3},
@@ -189,6 +190,10 @@ Automatic rotation. Request `{"interval_seconds": 86400, "grace_seconds": 600}`
 - `tier`: the tier set on the key, or `null` = the default tier. `effective_tier` is what applies.
 - `custom_limits`: per-key overrides (any subset of the limit fields) or `null`.
   `limits` = tier limits with the overrides applied: what is enforced.
+- `models` (v0.4.0a2): the models this key may use, by the id clients send / see in
+  `GET /v1/models` (aliases from `model_aliases` included; `name` and `name:latest` are the
+  same). `[]` = **all models** (the default; every key created before 0.4.0a2 has `[]`
+  and behaves exactly as before). See "Model allowlist" below.
 - `encryption`: `optional` (plain `/v1` and `/e2e/v1` both work) or `required`
   (only the end-to-end encrypted path; needs `sig_public_key`, the client's Ed25519
   public key from `llmop client prepare`).
@@ -230,8 +235,8 @@ Query `include_revoked=1` to include revoked keys. Response `{"keys": [Key, ...]
 
 ```json
 {"name": "laptop agent", "note": "", "tier": "standard",
- "custom_limits": {"requests_per_minute": 10}, "encryption": "optional",
- "sig_public_key": null, "enabled": true, "expires_at": null}
+ "custom_limits": {"requests_per_minute": 10}, "models": ["qwen3.5:9b"],
+ "encryption": "optional", "sig_public_key": null, "enabled": true, "expires_at": null}
 ```
 
 Only `name` (1–60 characters) is required. `tier` must be a tier name from
@@ -249,6 +254,8 @@ Response `201`:
 ### PATCH /admin/api/keys/{id}
 
 Any subset of the create fields. `custom_limits: null` removes the overrides;
+`models: []` (or `null`) allows all models again (`models` must be a JSON list: at most
+100 names, blanks dropped, duplicates removed; anything else is `400 invalid_field`, `field: "models"`);
 `enabled: false` makes every call with the key fail with `403 key_disabled`;
 `tier: null` = default tier. Response `{"key": Key}`. A revoked key gives `409 key_revoked`.
 
@@ -469,3 +476,29 @@ Codes: `tokens_limit_exceeded` (input or output tokens), `rate_limit_exceeded`
 `x-ratelimit-*` headers too (`*-tokens` refer to input tokens). The encrypted path
 (`/e2e/v1`) uses the same limits and reports them as `quota_exceeded`. A key can see its
 own state with `GET /v1/me`.
+
+## Model allowlist (per key, v0.4.0a2)
+
+Two server modes, chosen by `model` in config.yaml (Settings page "提供的模型"):
+
+| | **Forced single model** (`model: qwen3.5:9b`, the default setup) | **Pass-through** (`model: ""`) |
+|---|---|---|
+| request `model` | ignored; every request goes to `config.model` | routed as sent (backend models, `<backend>/<model>`, `model_aliases`) |
+| `GET /v1/models` | that one model, if the key may use it (else an empty list) | backend models + aliases, minus what the key may not use |
+| key with `models: [...]` not containing `config.model` | every chat call `404 model_not_found` (the key has no usable model) | - |
+| request without `model` | uses `config.model` | the key's **first** allowed model; a key with `models: []` still gets `400` (model required) |
+| model not allowed | - | `404 model_not_found` (OpenAI shape, `param: "model"`; the message names only the requested model) |
+
+- Keys with `models: []` are unrestricted in both modes (unchanged behaviour).
+- The allowlist is checked **before** the quota: a refused call uses no tokens and no request.
+- `GET /v1/models` and `GET /v1/models/{id}` need a valid key on the public listener,
+  count toward the key's `requests_per_minute` (429 `rate_limit_exceeded` with `Retry-After`
+  when over it) but never toward tokens or `requests_per_window`. They answer with
+  `Cache-Control: private, max-age=30`. The object shape is OpenAI's:
+  `{"object": "list", "data": [{"id", "object": "model", "created", "owned_by", "context_length"?}]}`.
+- The key-less local `/v1` (admin) sees and may use every model.
+- `GET /v1/me` → `models`: the key's allowlist (pass-through), or `[config.model]` / `[]`
+  in forced mode.
+- Encrypted `/e2e/v1`: `GET /e2e/v1/models` is filtered the same way; a chat request for a
+  model outside the allowlist is refused with the protocol error `model_unavailable`.
+  (The e2e listing does not count toward `requests_per_minute`.)

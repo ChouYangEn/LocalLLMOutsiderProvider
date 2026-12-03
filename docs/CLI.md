@@ -69,6 +69,7 @@ llmop tunnel status            :: 看通道狀態
 
 ```bat
 llmop create-key bob --tier standard                    :: 印出 key（只顯示這一次）
+llmop create-key bot --models qwen3.5:9b,fast           :: 只能用這些模型（省略＝全部）
 llmop set-key <ID> --tier vip                           :: 改等級
 llmop set-key <ID> --disable                            :: 暫停（403 key_disabled）
 llmop set-key <ID> --reset-usage                        :: 重設這個視窗的用量（解除冷卻）
@@ -223,8 +224,9 @@ llmop init --force
 
 ```
 llmop create-key NAME [--tier NAME] [--note TEXT] [--encryption {optional,required}] [--sig-key B64]
+                 [--models A,B]
 llmop set-key ID [--name TEXT] [--tier NAME | --default-tier] [--note TEXT] [--encryption ...]
-                 [--sig-key B64] [--enable | --disable] [--reset-usage]
+                 [--sig-key B64] [--models A,B] [--enable | --disable] [--reset-usage]
 ```
 
 | 參數 | 說明 |
@@ -232,6 +234,7 @@ llmop set-key ID [--name TEXT] [--tier NAME | --default-tier] [--note TEXT] [--e
 | `NAME` | 名稱（給你自己看）。 |
 | `--tier NAME` | 等級（`light`、`standard`、`vip`、`unlimited`，或 `limits.tiers` 裡自訂的）；省略＝預設等級。 |
 | `--encryption required` + `--sig-key B64` | 只能走加密路徑；`B64` 是使用者 `llmop client prepare`（或 `keygen`）印出的簽章公鑰。 |
+| `--models A,B` | 這把 key 可用的模型（逗號分隔，`GET /v1/models` 看得到的名稱，含 `model_aliases`）。省略＝不變（新 key＝全部）；`set-key ID --models ""`＝改回全部。見 [ADMIN_API.md](ADMIN_API.md)「Model allowlist」。 |
 | `--disable` / `--enable` | 暫停 / 恢復。 |
 | `--reset-usage` | 忘掉目前視窗的用量（解除冷卻）。 |
 

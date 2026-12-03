@@ -651,7 +651,19 @@ def _key_options(cfg: Config, args) -> dict:
         out["encryption"] = args.encryption
     if args.sig_key is not None:
         out["sig_public_key"] = args.sig_key.strip() or None
+    if getattr(args, "models", None) is not None:
+        from .config import ConfigError
+        from .quota import clean_models
+
+        try:
+            out["models"] = clean_models(args.models)
+        except ConfigError as exc:
+            raise CliError(f"--models: {exc}", 2) from None
     return out
+
+
+def _models_text(rec) -> str:
+    return ", ".join(rec.models) if rec.models else "all"
 
 
 def cmd_create_key(args) -> int:
@@ -665,7 +677,8 @@ def cmd_create_key(args) -> int:
         secret, rec = store.create_api_key("admin", args.name, None, **opts)
     finally:
         store.close()
-    _out(f"[OK] created {rec.id} ({rec.name}), tier {cfg.tier_name(rec.tier)}")
+    _out(f"[OK] created {rec.id} ({rec.name}), tier {cfg.tier_name(rec.tier)}, "
+         f"models {_models_text(rec)}")
     _out(f"     API key: {secret}")
     _out("     (shown only once - send it to the user privately)")
     return 0
@@ -693,7 +706,7 @@ def cmd_set_key(args) -> int:
     finally:
         store.close()
     _out(f"[OK] {rec.id} ({rec.name}): tier {cfg.tier_name(rec.tier)}, {rec.state}, "
-         f"encryption {rec.encryption}")
+         f"encryption {rec.encryption}, models {_models_text(rec)}")
     return 0
 
 
@@ -829,6 +842,8 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--encryption", choices=("optional", "required"))
         sp.add_argument("--sig-key", metavar="B64", help="the user's signing public key "
                         "(encrypted mode)")
+        sp.add_argument("--models", metavar="A,B", help="comma-separated models this key "
+                        "may use; empty (\"\") = all models (the default)")
 
     sp = add("create-key", cmd_create_key, "create an API key (prints it once)")
     sp.add_argument("name")

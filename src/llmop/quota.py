@@ -260,6 +260,77 @@ class QuotaManager:
             self._minute.pop(key_id, None)
 
 
+    def count_listing(self, key: ApiKey | None) -> None:
+        """Count a model-listing call (``GET /v1/models``) toward the key's
+        ``requests_per_minute`` only: no tokens, no window request, no lease. Raises
+        :class:`QuotaDenied` when the key is disabled or over its per-minute limit."""
+        if key is None:
+            return
+        if key.disabled:
+            raise QuotaDenied("key_disabled", "This API key is disabled.", status=403)
+        rpm = self.limits(key).requests_per_minute
+        with self._lock:
+            dq = self._minute[key.id]
+            now = self._clock()
+            while dq and dq[0] <= now - 60:
+                dq.popleft()
+            if rpm and len(dq) >= rpm:
+                wait = max(1, math.ceil(dq[len(dq) - rpm] + 60 - now))
+                raise QuotaDenied(*_denial("requests_per_minute", wait), retry_after=wait,
+                                  reason="requests_per_minute")
+            dq.append(now)
+
+
+MAX_KEY_MODELS = 100
+
+
+def _same_model(a: str, b: str) -> bool:
+    if a == b:
+        return True
+    return a.removesuffix(":latest") == b.removesuffix(":latest")
+
+
+def model_allowed(key: ApiKey | None, model: str) -> bool:
+    """Whether ``key`` may use ``model`` (client-facing id). ``key=None`` (key-less
+    local admin) and keys without a model list may use every model. ``name`` and
+    ``name:latest`` are the same model."""
+    if key is None or not key.models:
+        return True
+    return any(_same_model(model, m) for m in key.models)
+
+
+def default_model(key: ApiKey | None) -> str | None:
+    """The model a request without ``model`` gets in pass-through mode: the key's first
+    allowed model (None = no default)."""
+    return key.models[0] if key is not None and key.models else None
+
+
+def clean_models(data: Any) -> list[str] | None:
+    """Validate a key's model list (list of non-empty strings, or a comma-separated
+    string); returns the deduplicated list, or None for "all models". Raises
+    :class:`ConfigError`."""
+    if data is None:
+        return None
+    if isinstance(data, str):
+        data = data.split(",")
+    if not isinstance(data, (list, tuple)):
+        raise ConfigError("'models' must be a list of model names or null (= all models).")
+    out: list[str] = []
+    for item in data:
+        if not isinstance(item, str):
+            raise ConfigError("'models' must contain only strings.")
+        name = item.strip()
+        if not name:
+            continue
+        if len(name) > 200:
+            raise ConfigError("a model name in 'models' is longer than 200 characters.")
+        if name not in out:
+            out.append(name)
+    if len(out) > MAX_KEY_MODELS:
+        raise ConfigError(f"'models' may list at most {MAX_KEY_MODELS} models.")
+    return out or None
+
+
 def _denial(reason: str, retry_after: int) -> tuple[str, str]:
     wait = f"retry in ~{retry_after}s"
     if reason == "input_tokens":
@@ -284,4 +355,5 @@ def custom_limits(data: Any) -> dict | None:
 
 
 __all__ = ["QuotaDenied", "QuotaManager", "Lease", "effective_limits", "custom_limits",
-           "queue_tier", "subject_of", "LOCAL_SUBJECT"]
+           "queue_tier", "subject_of", "LOCAL_SUBJECT", "model_allowed", "default_model",
+           "clean_models"]

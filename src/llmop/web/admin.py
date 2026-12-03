@@ -26,7 +26,7 @@ from starlette.responses import FileResponse, JSONResponse, Response
 
 from .. import __version__, auth, security
 from ..config import ADMIN_USER, BACKEND_TYPES, PLACEHOLDER_PREFIX, ConfigError, TierLimits
-from ..quota import LOCAL_SUBJECT, custom_limits
+from ..quota import LOCAL_SUBJECT, clean_models, custom_limits
 from ..store import ENCRYPTION_MODES, ApiKey
 from .throttle import LoginThrottle
 
@@ -242,6 +242,7 @@ def build_admin_router(state: AppState) -> APIRouter:
             "tier": key.tier if key.tier in cfg.limits.tiers else None,
             "effective_tier": cfg.tier_name(key.tier),
             "custom_limits": key.limits,
+            "models": list(key.models or []),
             "limits": state.quota.limits(key).as_dict(),
             "encryption": key.encryption,
             "sig_public_key": key.sig_public_key,
@@ -263,7 +264,7 @@ def build_admin_router(state: AppState) -> APIRouter:
 
     def key_changes(data: dict, *, creating: bool) -> dict:
         allowed = {"name", "note", "tier", "custom_limits", "encryption", "sig_public_key",
-                   "enabled", "expires_at"}
+                   "enabled", "expires_at", "models"}
         _check_unknown(data, allowed)
         cfg = state.config
         out: dict[str, Any] = {}
@@ -287,6 +288,14 @@ def build_admin_router(state: AppState) -> APIRouter:
                 out["limits"] = custom_limits(val)
             except ConfigError as exc:
                 raise bad(str(exc), "custom_limits") from None
+        if "models" in data:
+            if data["models"] is not None and not isinstance(data["models"], list):
+                raise bad("'models' must be a list of model names ([] or null = all "
+                          "models).", "models")
+            try:
+                out["models"] = clean_models(data["models"])
+            except ConfigError as exc:
+                raise bad(str(exc), "models") from None
         if "encryption" in data:
             if data["encryption"] not in ENCRYPTION_MODES:
                 raise bad(f"'encryption' must be one of {list(ENCRYPTION_MODES)}.", "encryption")
@@ -567,7 +576,7 @@ def build_admin_router(state: AppState) -> APIRouter:
             sig_public_key=changes.get("sig_public_key"),
             encryption=changes.get("encryption", "optional"), tier=changes.get("tier"),
             note=changes.get("note", ""), limits=changes.get("limits"),
-            disabled=changes.get("disabled", False))
+            disabled=changes.get("disabled", False), models=changes.get("models"))
         return JSONResponse({"key": key_json(rec), "secret": secret}, status_code=201)
 
     @router.get(PREFIX + "/keys/{key_id}")

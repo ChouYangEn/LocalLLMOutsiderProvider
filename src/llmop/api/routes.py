@@ -31,6 +31,7 @@ from starlette.responses import Response
 from ..auth import AuthError, authenticate_api, client_ip, key_allows_plaintext
 from ..backends import ModelInfo
 from ..config import Config
+from ..quota import QuotaDenied, model_allowed
 from ..store import ApiKey
 from .errors import ApiError, openai_error
 from .proxy import forward, json_response
@@ -47,6 +48,10 @@ SUPPORTED = (
     "GET /v1/models, GET /v1/models/{model}, POST /v1/chat/completions, "
     "POST /v1/completions, POST /v1/embeddings, GET /v1/me"
 )
+
+
+#: per-key answer: browsers / proxies may keep it briefly but never share it
+LISTING_HEADERS = {"Cache-Control": "private, max-age=30"}
 
 
 class OpenAIRoute(APIRoute):
@@ -189,37 +194,53 @@ def build_api_router(state: AppState, zone: str | None = None, *,
             stream_ok=streaming_allowed(cfg),
         )
 
-    async def models_for() -> list[dict]:
+    async def models_for(key: ApiKey | None) -> list[dict]:
+        """What ``key`` may see: the backend's models (or, in forced single-model mode,
+        just ``config.model``) filtered by the key's allowlist."""
         single = (getattr(state.config, "model", "") or "").strip()
         if not single:
-            return await visible_models(state)
+            objs = await visible_models(state)
+        else:
+            try:
+                models = await state.router.list_models()
+            except Exception:
+                log.debug("model listing failed", exc_info=True)
+                models = []
+            objs = [single_model_object(state, single, models)]
+        return [o for o in objs if model_allowed(key, o["id"])]
+
+    def listing_auth(request: Request) -> tuple[Config, ApiKey | None]:
+        """Auth for the model listing: counts toward requests_per_minute, never tokens."""
+        cfg, key = authenticate(request)
         try:
-            models = await state.router.list_models()
-        except Exception:
-            log.debug("model listing failed", exc_info=True)
-            models = []
-        return [single_model_object(state, single, models)]
+            state.quota.count_listing(key)
+        except QuotaDenied as exc:
+            headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after else None
+            raise ApiError(exc.status, exc.message, code=exc.code, headers=headers) from None
+        return cfg, key
 
     @router.get("/models")
     async def list_models(request: Request) -> Response:
-        authenticate(request)
-        return json_response({"object": "list", "data": await models_for()})
+        _, key = listing_auth(request)
+        return json_response({"object": "list", "data": await models_for(key)},
+                             headers=LISTING_HEADERS)
 
     @router.get("/models/{model_id:path}")
     async def retrieve_model(request: Request, model_id: str) -> Response:
-        cfg, _ = authenticate(request)
-        for obj in await models_for():
+        cfg, key = listing_auth(request)
+        not_found = ApiError(404, f"The model '{model_id}' does not exist or you do not have "
+                             "access to it.", code="model_not_found", param="model")
+        for obj in await models_for(key):
             if obj["id"] == model_id:
-                return json_response(obj)
-        if (getattr(cfg, "model", "") or "").strip():
-            raise ApiError(404, f"The model '{model_id}' does not exist or is not available.",
-                           code="model_not_found", param="model")
+                return json_response(obj, headers=LISTING_HEADERS)
+        if (getattr(cfg, "model", "") or "").strip() or not model_allowed(key, model_id):
+            raise not_found
         # Also accept "<backend>/<model>" and ":latest" spellings that routing accepts.
         hit = state.router.lookup(await state.router.list_models(), model_id)
         if hit is not None:
-            return json_response(model_object(model_id, hit, int(state.started_at)))
-        raise ApiError(404, f"The model '{model_id}' does not exist or is not available.",
-                       code="model_not_found", param="model")
+            return json_response(model_object(model_id, hit, int(state.started_at)),
+                                 headers=LISTING_HEADERS)
+        raise not_found
 
     @router.post("/chat/completions")
     async def chat_completions(request: Request) -> Response:
@@ -263,6 +284,9 @@ def me_info(state: AppState, cfg: Config, key: ApiKey | None, zone: str | None) 
                            "admin": key is None, "key": key_public(key)}
     single = (getattr(cfg, "model", "") or "").strip()
     out["models"] = [single] if single else []
+    if key is not None and key.models:
+        out["models"] = ([single] if model_allowed(key, single) else []) if single \
+            else list(key.models)
     try:
         out["quota"] = state.quota.status(key)
     except Exception:

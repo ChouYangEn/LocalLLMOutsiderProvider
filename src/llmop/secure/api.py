@@ -32,6 +32,7 @@ from llmop.protocol import (
     loads_strict,
 )
 
+from ..quota import model_allowed
 from .hub import Hub, Job
 
 log = logging.getLogger(__name__)
@@ -296,6 +297,8 @@ async def _chat(ctx: SecureContext, request: Request, trace: dict) -> JSONRespon
     #     閘道不能改寫，但可以拒絕。
     if single and not _same_model(header.model, single):
         raise ProtocolError("model_unavailable", f"這個服務只提供模型 {single}")
+    if not model_allowed(key, header.model):  # 金鑰的模型白名單（空 = 全部）
+        raise ProtocolError("model_unavailable", "這把 API 金鑰不能使用這個模型")
 
     # 6. 准入：這把 key 的上限與冷卻。
     try:
@@ -349,7 +352,7 @@ async def get_request(ctx: SecureContext, request: Request) -> JSONResponse:
 
 async def list_models(ctx: SecureContext, request: Request) -> JSONResponse:
     try:
-        _authenticate(ctx, request)
+        key = _authenticate(ctx, request)
     except ProtocolError as exc:
         return error_response(exc.code, exc.message)
     single = _configured_model(ctx)  # R-09: only the configured model is listed
@@ -362,7 +365,7 @@ async def list_models(ctx: SecureContext, request: Request) -> JSONResponse:
         }
         for conn in ctx.hub.workers.values()
         for model in conn.models
-        if not single or _same_model(model, single)
+        if (not single or _same_model(model, single)) and model_allowed(key, model)
         for key_id, public_key in conn.keys.items()
     ]
     return JSONResponse({"object": "list", "data": data})

@@ -1,10 +1,42 @@
-# 交接文件 — LocalLLMOutsiderProvider v0.2
+# 交接文件 — LocalLLMOutsiderProvider
 
-> **v0.4 核心重寫（分支 `core-rework`）**：單一管理員、沒有使用者帳號與帳號網站；一個啟動指令 `llmop serve`，
-> 本機入口（8781：管理頁、`/admin/api`、`/v1`）永遠開著，公開入口（8782）一律要 API key，通道只指向 8782、可在執行中開關
-> （管理頁、`llmop tunnel on|off`，選擇記在 kv `tunnel_enabled`）。每把 key 的上限（`limits.tiers`，5 小時滑動視窗，input／output 分開）
-> 與冷卻見 [ADMIN_API.md](ADMIN_API.md)。尚未做：Docker 檔案仍是舊的（`serve --host/--port` 已不存在）；
-> 沒有重發 worker 註冊權杖的端點；管理頁前端由另一個工作重寫。以下內容是 v0.2 的歷史紀錄。
+## 目前狀態（v0.4.0a2，分支 `master-init`）
+
+**是什麼**：單一管理員的閘道，把本機 LLM（Ollama／LM Studio／vLLM／llama.cpp／任何 OpenAI 相容伺服器）用 API key＋每把 key 的上限
+分享出去。沒有使用者帳號。一個 `llmop serve` 開兩個入口：
+
+- 本機 `127.0.0.1:8781`：管理頁、`/admin/api`（[ADMIN_API.md](ADMIN_API.md)）、免 key 的本機 `/v1`。
+- 公開 `127.0.0.1:8782`：OpenAI 相容 `/v1`（一律要 `sk-llop-` key）與 `/e2e/v1`；Cloudflare 通道只指向這裡，可在管理頁或
+  `llmop tunnel on|off` 隨時開關。
+
+**怎麼跑**：`pip install "<whl>[server]"` → `llmop init`（設管理密碼、後端）→ `llmop check` → `llmop serve --open`
+（不開通道：`--no-tunnel`）。Windows 用免安裝版 `Start.bat`。指令全表 [CLI.md](CLI.md)。
+
+**最小設定**（完整範例 `src/llmop/examples/config.example.yaml`）：
+
+```yaml
+admin: {password_hash: "<llmop set-password 產生>"}
+model: "qwen3.5:9b"     # 固定單一模型；"" = 直通（照請求的 model，配合每把 key 的 models 白名單）
+backends:
+  - {name: ollama, type: ollama, base_url: http://127.0.0.1:11434}
+listeners: {local: 8781, public: 8782}
+tunnel: {enabled: false, mode: quick}
+```
+
+**別人怎麼連**：base URL＝通道網址（管理頁「連線」或 `llmop tunnel show-api`）＋`/v1`，api_key＝管理頁建立的 `sk-llop-...`。
+任何 OpenAI SDK／工具都能用；Python 程式可用 `llmop.sdk`（[SDK.md](SDK.md)，介面凍結、0.4.0a2 沒改）。
+`GET /v1/me` 看剩餘量與冷卻；`GET /v1/models` 只列這把 key 能用的模型。
+
+**模型模式**（業主尚未決定要不要保留強制單一模型，兩種都支援，由 `model` 切換）：見 [ADMIN_API.md](ADMIN_API.md)「Model allowlist」。
+
+**未在 CI 驗證的**：真正的 cloudflared 與 LM Studio（業主手動驗過）；Docker 映像沒有建過（`docker/` 可能落後於 v0.4 的指令）。
+
+**發布**：版本號在 `src/llmop/__init__.py`；文件裡的安裝連結指向同一版。發布＝從 `master-init` 推 tag `v<版本>`（例如
+`v0.4.0a2`），CI 會建 wheel／免安裝版並發成預發布。0.4.0a1 的 tag 從未推出。
+
+---
+
+以下是較早版本的歷史紀錄。
 
 > 最後更新：2026-11-19（v0.2.0，本機分支 `dev`）。給接手的人（包含未來的自己）。
 > 使用方式看 [README](../README.md)；所有設計決策的唯一依據是 [合併計畫第 10 節「決策定案表」](plan/MERGE_PLAN.md)；
