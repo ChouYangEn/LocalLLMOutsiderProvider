@@ -1,9 +1,9 @@
-# llmop 用戶端 SDK（`llmop.sdk`，v0.3）
+# llmop 用戶端 SDK（`llmop.sdk`，v0.4）
 
 讓**別的程式**跟一台 llmop 伺服器講話：經 Cloudflare 通道、帶 API key、可選端對端加密（e2e）。
 SDK 只需要 `httpx` 與 `cryptography`，`import llmop.sdk` 不會載入 fastapi、uvicorn、aiohttp。
 
-本文的網址與 key 全是假的：帳號網站 `https://account.example.test`、API 連結
+本文的網址與 key 全是假的：API 連結
 `https://api.example.test/<秘密路徑>`、key `sk-llop-xxxx…`。
 
 ## 1. 安裝
@@ -17,33 +17,37 @@ pip install "localllm-outsider-provider[sdk] @ https://github.com/ChouYangEn0401
 
 ## 2. 建立設定檔（在使用者自己的電腦、終端機）
 
-帳號由**服務提供者在伺服器那台的終端機**建立（`llmop add-user <名稱> --generate`），再把下面三樣交給使用者：
-帳號網站網址＋帳號密碼、（加密時）worker 指紋。指紋是 22 個字元的 `key_id`，服務提供者用 `llmop worker show-key`
-看，**用帳號網站以外的管道**（當面、訊息）交給使用者。
+v0.4 沒有使用者帳號：API key 由**服務提供者（管理員）在管理頁**建立，再把 API 連結與 key 交給使用者；
+加密時還要 worker 指紋（22 個字元的 `key_id`，服務提供者用 `llmop worker show-key` 或管理頁的 worker 區看），
+**用閘道以外的管道**（當面、訊息）交給使用者。
 
-### 2.1 有帳號：`enroll`（建議，預設加密）
+### 2.1 加密（建議）：`prepare` → 管理員建 key → `add`
 
 ```bash
-llmop client enroll --account-url https://account.example.test --user friend1 --fingerprint <22 字元指紋> --profile home --test
+llmop client prepare --profile home
 ```
 
-密碼會在終端機提示輸入（不回顯，不收命令列參數）。這個指令依序做：
+在這台電腦產生 Ed25519 簽章金鑰對（已有就沿用），印出 `public_key` 與 `sig_key_id`。**私鑰不離開這台電腦。**
+把 `public_key` 交給服務提供者；他在管理頁建立 key，「加密」選「必須加密」（`encryption: required`）並貼上公鑰，
+再把 API 連結與 key 交回來。然後：
 
-1. 在這台電腦產生 Ed25519 簽章金鑰對。**私鑰不離開這台電腦**，只上傳公鑰。
-2. 用 HTTPS 登入帳號網站（密碼只用這一次，不存檔、不寫紀錄）。
-3. 建一把 API key（預設「必須加密」，綁上剛才的公鑰），拿到的 key 存進本機設定檔；登出。
-4. API 連結：`--api-link` 指定，沒給就用帳號網站顯示的目前連結。
-5. 到 `<API 連結>/e2e/v1/models` 找指紋相符的 worker 公鑰，**用公鑰重新算一次指紋**，對上了才釘選。
-   對不上就停下來（`SdkError(kind_hint="trust")`，訊息「指紋不符，可能被調包，沒有釘選」），設定檔標 `incomplete`；
+```bash
+llmop client add --profile home --api-link https://api.example.test/<秘密路徑> --fingerprint <22 字元指紋> --test
+```
+
+key 在終端機提示輸入（不回顯，不收命令列參數）。這個指令：
+
+1. 存下 API 連結與 key（設定檔先標 `incomplete`）。沒有先 `prepare` 會停下來（`profile_incomplete`）。
+2. 到 `<API 連結>/e2e/v1/models` 找指紋相符的 worker 公鑰，**用公鑰重新算一次指紋**，對上了才釘選。
+   對不上就停下來（`SdkError(kind_hint="trust")`），設定檔維持 `incomplete`；
    跟服務提供者核對後用 `llmop client pin --profile home --fingerprint <指紋>` 補上。
-6. `--test` 會送一句「ping」確認通了。
+3. `--test` 會送一句「ping」確認通了。
 
-其他選項：`--encryption optional`（也可以走明文）、`--key-name`、`--expires-days`、
-`--replace-key-id <舊 key id>`（帳號的 key 數到上限時，先撤銷舊的再建）。
+`--encryption optional`：key 也可以走明文。舊的 `enroll`（帳號密碼）已移除，呼叫會得到說明改用 prepare／add 的 `SdkError`。
 
-### 2.2 只有一把 key：`add-plain`
+### 2.2 明文：`add-plain`
 
-服務提供者在本機控制台發的 GUEST key（或任何「加密：可選」的 key），只走明文：
+任何「加密：可選」的 key，只走明文：
 
 ```bash
 llmop client add-plain --profile tiny --api-link https://api.example.test/<秘密路徑>
@@ -55,7 +59,7 @@ key 在終端機提示輸入。明文模式的內容，閘道與 Cloudflare 都�
 
 | 檔案 | 內容 |
 |---|---|
-| `$LLMOP_HOME/client/<名稱>/config.json` | API 連結、API key、傳輸方式、釘選的 worker 公鑰、帳號網站網址與帳號名（撤銷用） |
+| `$LLMOP_HOME/client/<名稱>/config.json` | API 連結、API key、傳輸方式、釘選的 worker 公鑰 |
 | `$LLMOP_HOME/client/<名稱>/signing_key.json` | 簽章私鑰（只有加密設定檔才有） |
 
 `$LLMOP_HOME` 預設是家目錄下的 `.llmop`（Windows 是 `%USERPROFILE%\.llmop`）。v0.2 的單一設定檔
@@ -87,7 +91,7 @@ with Client.from_profile("home") as client:
 | kind_hint | 什麼時候 | 例 |
 |---|---|---|
 | `quota` | 額度用完 | 429 `insufficient_quota`、401 `key_exhausted`、e2e 429 `quota_exceeded`（帶 `retry_after`） |
-| `auth` | key 無效、過期、撤銷；帳號停用；密碼錯 | 401 |
+| `auth` | key 無效、過期、撤銷 | 401 |
 | `rate` | 太頻繁、排隊太多 | 429 `queue_wait` |
 | `link_changed` | API 連結的秘密路徑回 404 | 訊息「API 連結已更換，請向服務提供者拿新連結」 |
 | `offline` | 連不上、通道沒在跑（Cloudflare 530）、worker 斷線 | |
@@ -118,9 +122,10 @@ llmop client set-link --profile home https://api.example.test/<新的秘密路�
 | `llmop client pin --fingerprint X` | `client.pin_worker(X)` | 核對並釘選 worker 公鑰（伺服器換 worker 金鑰後用） |
 | `llmop client unpin X` | `client.unpin_worker(X)` | 取消釘選 |
 | — | `client.pending_worker_keys()` | 伺服器公布了、但還沒釘選的指紋（只提醒，**絕不自動信任**） |
-| — | `client.rotate_signing_key(password)` | 換簽章金鑰：要密碼登入（不准只憑 API key 換公鑰） |
-| `llmop client revoke` | `client.revoke(password)` | 在伺服器撤銷這把 key（密碼提示輸入），本機標 `revoked` |
 | `llmop client forget [--yes]` | `client.forget()` | 刪掉本機設定檔與簽章私鑰（不撤銷伺服器上的 key） |
+
+撤銷 key、換簽章公鑰由管理員在管理頁做（v0.4 沒有帳號，`client.revoke()`／`client.rotate_signing_key()` 會回
+`SdkError`）。要換簽章金鑰：`forget` 後重新 `prepare`，把新公鑰交給管理員（`PATCH /admin/api/keys/{id}` 的 `sig_public_key`）。
 | `llmop client self-check [--fix]` | `client.self_check(fix=False)` | 見下 |
 
 `self-check` 不送任何對話內容，檢查：檔案權限只有本人、設定檔完整、API 連結連得到、key 有效、
@@ -142,7 +147,7 @@ llmop client set-link --profile home https://api.example.test/<新的秘密路�
   用 SID（`*S-1-5-…`）而不是帳號名稱，避免中文版 Windows 的群組名稱與名稱解析問題；`whoami.exe`、`icacls.exe`
   都用 `%SystemRoot%\System32` 的完整路徑呼叫，不靠 PATH。
 - **限制**：本機系統管理員一律可以取得檔案擁有權再讀（Windows 的設計，任何檔案權限都擋不住）；有人拿到這台電腦的
-  系統管理員權限，就當作私鑰外流，請撤銷 key（`llmop client revoke`）再重新 enroll。更進一步（用 DPAPI 加密私鑰檔、
+  系統管理員權限，就當作私鑰外流，請管理員撤銷 key，再重新 prepare／add。更進一步（用 DPAPI 加密私鑰檔、
   或用系統的金鑰圈）這一版沒有做。
 - 收緊失敗只記警告、不擋使用；`llmop client self-check` 會列出 FAIL，`--fix` 重新收緊。
 
@@ -150,13 +155,14 @@ llmop client set-link --profile home https://api.example.test/<新的秘密路�
 
 ```python
 from llmop.sdk import (AsyncClient, Client, EnrollResult, KIND_HINTS, ModelEntry, PinResult, Profile,
-                       SdkError, add_plain, enroll, list_profiles, set_link)
+                       SdkError, add_key, add_plain, enroll, list_profiles, prepare_key, set_link)
 
 def list_profiles(*, home: str | os.PathLike | None = None) -> list[str]
-def enroll(account_url: str, username: str, password: str, *, worker_fingerprint: str | None = None,
-           profile: str = "default", encryption: str = "required", key_name: str = "",
-           expires_days: int | None = None, replace_key_id: str | None = None, api_link: str | None = None,
-           test: bool = False, home=None, http: httpx.Client | None = None) -> EnrollResult
+def prepare_key(profile: str = "default", *, home=None) -> tuple[str, str, bool]   # (public_key, sig_key_id, created)
+def add_key(api_link: str, api_key: str, *, profile: str = "default", worker_fingerprint: str | None = None,
+            encryption: str = "required", test: bool = False, home=None,
+            http: httpx.Client | None = None) -> EnrollResult
+def enroll(...)  # v0.4: removed (no accounts); always raises SdkError("bad_request")
 def add_plain(api_link: str, api_key: str, *, profile: str = "default", max_tokens: int | None = None,
               home=None) -> Profile
 def set_link(url: str, *, profile: str = "default", home=None) -> None
@@ -203,5 +209,5 @@ class SdkError(Exception):
 
 ## 9. 這一版不做
 
-e2e 串流、前向保密、自動探索新的 API 連結、網頁自助註冊。v0.2 的 `llmop client proxy`（本機 OpenAI 相容代理，埠 8788）
+e2e 串流、前向保密、自動探索新的 API 連結、使用者帳號與自助註冊。v0.2 的 `llmop client proxy`（本機 OpenAI 相容代理，埠 8788）
 與 `llmop.client.sdk`（aiohttp）照舊保留，給其他 OpenAI 相容工具用。

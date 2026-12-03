@@ -1,11 +1,13 @@
 @echo off
-rem Starts the whole llmop node (see listeners / tunnels / roles in config.yaml):
-rem   local console + key-less /v1  http://127.0.0.1:8781  (this computer only)
-rem   account website               http://127.0.0.1:8780  (tunnel "ui")
-rem   API link                      http://127.0.0.1:8782/<secret>/v1  (tunnel "api")
-rem Closing this window stops it. Extra options are passed on, e.g.
-rem   Start.bat --open          also open the local console
-rem   Start.bat --no-tunnel     never start the tunnels
+rem The one start command. Starts llmop:
+rem   admin page + local /v1   http://127.0.0.1:8781  (this computer only, always on)
+rem   public API               http://127.0.0.1:8782/<secret>/v1  (API key always required)
+rem The Cloudflare tunnel (public https address for the public API only) is switched
+rem on and off on the admin page; the last choice is remembered. Closing this window
+rem stops everything. Extra options are passed on, e.g.
+rem   Start.bat --open          also open the admin page
+rem   Start.bat --tunnel        start the tunnel now (not remembered)
+rem   Start.bat --no-tunnel     keep the tunnel off this time
 setlocal
 call "%~dp0_env.bat"
 if not exist "%VENV_PY%" (

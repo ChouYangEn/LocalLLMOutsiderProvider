@@ -4,6 +4,11 @@
 以 **0.3.0a4**（預發布版）為準。每個指令的完整說明在 [docs/CLI.md](CLI.md)，SDK 在 [docs/SDK.md](SDK.md)，
 加密模式在 [docs/secure/DEPLOY.md](secure/DEPLOY.md)。
 
+> **v0.4 的改變（先看這裡）**：只有一個啟動檔 `Start.bat`（`llmop serve`）；通道在管理頁 `http://127.0.0.1:8781/` 開關
+> （或 `llmop tunnel on`）。**沒有使用者帳號、沒有帳號網站了**：你在管理頁（或 `llmop create-key alice`）替朋友建 API key，
+> 把 API 連結＋key 交給他。加密的朋友先 `llmop client prepare` 把公鑰給你，你建「必須加密」的 key，他再 `llmop client add`。
+> 下面提到「帳號」「帳號網站」的段落，請照這個方式理解。
+
 ---
 
 ## 這是什麼
@@ -233,13 +238,13 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
 2. **打什麼**（`example-model` **換成你在步驟 A3 填的模型名稱**）：
 
    ```
-   llmop add-user alice --generate --models example-model
+   llmop create-key alice --tier standard
    ```
 
    用 Ollama 的話，例如：
 
    ```
-   llmop add-user alice --generate --models qwen3.5:9b
+   llmop create-key alice --tier light
    ```
 
 3. **會看到什麼**：
@@ -585,7 +590,7 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
 3. **會看到什麼**：安裝最後一行是 `Successfully installed` 開頭。第二個指令印出：
 
    ```
-   還沒有任何設定檔。用 llmop client enroll 或 llmop client add-plain 建立。
+   還沒有任何設定檔。用 llmop client prepare + llmop client add，或 llmop client add-plain 建立。
    ```
 
 4. **不是這樣怎麼辦**：
@@ -630,7 +635,9 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
 2. **打什麼**（網址、帳號、指紋換成 A 給你的）：
 
    ```powershell
-   llmop client enroll --account-url https://example-ui.trycloudflare.com --user alice --fingerprint <22 個字元的指紋> --profile home --test
+   llmop client prepare --profile home
+   :: 把印出的 public_key 交給 A，A 在管理頁建「必須加密」的 key 給你，然後：
+   llmop client add --profile home --api-link https://example.trycloudflare.com/<秘密路徑> --fingerprint <22 個字元的指紋> --test
    ```
 
    它會問密碼（畫面不會顯示）：
@@ -739,7 +746,7 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
 
 4. **不是這樣怎麼辦**：
    - 多一行 `（試連失敗：連結不通或伺服器沒在跑；已經存下，稍後再試）`：新連結已經存好了，只是現在連不上。A 的伺服器開了之後再試。
-   - `錯誤（bad_request）：找不到設定檔「tiny」。先執行 llmop client enroll 或 llmop client add-plain`：名字打錯，用 `llmop client profiles` 看有哪些。
+   - `錯誤（bad_request）：找不到設定檔「tiny」。先執行 llmop client add 或 llmop client add-plain`：名字打錯，用 `llmop client profiles` 看有哪些。
 
 ---
 
@@ -758,7 +765,7 @@ Cloudflare 大約 100 秒沒回應就會切斷。加密模式會自動改用輪�
 不要。裡面有資料庫和私鑰。換新版本時，把 `config.yaml` 和整個 `data` 資料夾複製到新資料夾就好。
 
 **B：我的金鑰、key 存在哪？**
-在 `$HOME\.llmop\client\<設定檔名稱>\`，只有你的 Windows 帳號讀得到。不要分享這個資料夾。不用了可以 `llmop client forget --profile <名稱>` 刪掉（這不會撤銷 A 那邊的 key；要撤銷請 A 做，或加密設定檔用 `llmop client revoke --profile <名稱>`）。
+在 `$HOME\.llmop\client\<設定檔名稱>\`，只有你的 Windows 帳號讀得到。不要分享這個資料夾。不用了可以 `llmop client forget --profile <名稱>` 刪掉（這不會撤銷 A 那邊的 key；要撤銷請 A 做）。
 
 **B：可以接 ntu_easy_llm 或其他程式嗎？**
 可以。ntu_easy_llm 的 `remote/api_key/llop` 來源只要寫設定檔名稱（`"llop_profile": "tiny"`），見 ntu_easy_llm 的教學。

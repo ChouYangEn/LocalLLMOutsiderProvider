@@ -1,10 +1,9 @@
 @echo off
-rem Starts the whole llmop node and opens the local console http://127.0.0.1:8781/
-rem   local console + key-less /v1   http://127.0.0.1:8781  (this computer only)
-rem   account website                http://127.0.0.1:8780  (public via tunnel "ui")
-rem   API link                       http://127.0.0.1:8782/<secret>/v1  (tunnel "api")
-rem Tunnels start only if tunnels.ui / tunnels.api have enabled: true in config.yaml;
-rem Start-With-Tunnel.bat always starts both. Closing this window stops everything.
+rem The one start command: starts llmop and opens the admin page http://127.0.0.1:8781/
+rem   admin page + local /v1   http://127.0.0.1:8781  (this computer only, always on)
+rem   public API               http://127.0.0.1:8782/<secret>/v1  (API key always required)
+rem Switch the Cloudflare tunnel (public https address) on the admin page; the choice
+rem is remembered. "Start.bat --tunnel" turns it on now. Closing this window stops everything.
 setlocal
 call "%~dp0_env.bat" || exit /b 1
 call "%~dp0_first_run.bat" || exit /b 1

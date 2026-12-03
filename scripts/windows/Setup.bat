@@ -60,7 +60,7 @@ if exist "%ROOT%\config.yaml" (
   echo [OK] config.yaml already exists - kept as it is.
 ) else (
   echo.
-  echo Now choose the password for the web login "admin" - at least 8 characters.
+  echo Now choose the admin page password - at least 8 characters.
   echo Nothing is shown while you type; that is normal.
   "%VENV_PY%" -m llmop init || goto :fail
 )
@@ -70,9 +70,9 @@ echo === Checking the configuration and your LLM server ===
 "%VENV_PY%" -m llmop check
 echo.
 echo Setup finished. Next:
-echo   Start.bat              start llmop for this computer only
-echo   Start-With-Tunnel.bat  start llmop with a public https address
-echo   Add-User.bat           add an account for a friend
+echo   Start.bat              start llmop; the admin page opens at http://127.0.0.1:8781/
+echo                          - create API keys and switch the public tunnel there
+echo   Start-With-Tunnel.bat  same, with the public tunnel switched on right away
 echo   Check.bat              check the settings and the LLM server again
 pause
 exit /b 0
