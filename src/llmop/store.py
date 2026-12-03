@@ -484,7 +484,11 @@ class Store:
     def delete_session(self, sid: str) -> None:
         self._exec("DELETE FROM sessions WHERE id_hash = ?", (security.sha256_hex(sid),))
 
-    def delete_user_sessions(self, username: str) -> int:
+    def delete_user_sessions(self, username: str, *, keep: str | None = None) -> int:
+        """Log ``username`` out everywhere (except the session ``keep``, if given)."""
+        if keep:
+            return self._exec("DELETE FROM sessions WHERE username = ? AND id_hash != ?",
+                              (username, security.sha256_hex(keep))).rowcount
         return self._exec("DELETE FROM sessions WHERE username = ?", (username,)).rowcount
 
     def purge_expired_sessions(self) -> int:

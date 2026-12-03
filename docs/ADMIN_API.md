@@ -92,7 +92,8 @@ Response `{"logged_in": false}` (also when not logged in). Needs CSRF when a ses
 ### POST /admin/api/password
 
 Request `{"current_password": "old", "new_password": "at-least-8"}`. Response `{"ok": true}`.
-The new hash is written to the config file (`admin.password_hash`). Errors:
+The new hash is written to the config file (`admin.password_hash`). Every other admin session
+is logged out; the one that made the change stays. Errors:
 `400 invalid_field` (new password under 8 characters), `401 bad_password`, `409 no_config_file`.
 
 ## Status and tunnel

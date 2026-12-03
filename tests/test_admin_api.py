@@ -107,6 +107,8 @@ def test_csrf_and_content_type(stack):
 def test_change_password(stack):
     st, c = stack
     h = login(c)
+    other = TestClient(c.app)
+    login(other)
     err(c.post(API + "/password", json={"current_password": PW, "new_password": "short"},
                headers=h), 400, "invalid_field")
     err(c.post(API + "/password", json={"current_password": "wrong", "new_password": "longenough"},
@@ -116,6 +118,8 @@ def test_change_password(stack):
     assert r.json() == {"ok": True}
     assert security.verify_password("longenough", st.config.admin.password_hash)
     assert "longenough" not in st.config.path.read_text()
+    assert c.get(API + "/session").json()["logged_in"] is True  # this session stays
+    assert other.get(API + "/session").json()["logged_in"] is False  # the others end
 
 
 def test_key_lifecycle_and_v1(stack):

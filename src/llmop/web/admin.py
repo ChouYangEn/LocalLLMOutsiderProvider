@@ -462,6 +462,9 @@ def build_admin_router(state: AppState) -> APIRouter:
         from .. import configedit
 
         state.holder.set(configedit.save_values(cfg.path, {("admin", "password_hash"): new_hash}))
+        # like "llmop set-password": every other admin session ends (this one stays)
+        got = auth.admin_session(request, state.store)
+        state.store.delete_user_sessions(ADMIN_USER, keep=got[0] if got else None)
         return JSONResponse({"ok": True})
 
     # ------------------------------------------------------------ status
