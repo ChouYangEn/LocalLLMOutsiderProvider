@@ -50,17 +50,16 @@ def test_gitattributes_keeps_bat_files_crlf():
 
 # ------------------------------------------------------------------ Docker
 @pytest.mark.parametrize("name", COMPOSE)
-def test_compose_files_publish_only_on_localhost(name):
+def test_compose_files_publish_nothing(name):
     data = yaml.safe_load((DOCKER / name).read_text(encoding="utf-8"))
     services = data["services"]
     llmop = services["llmop"]
     assert llmop["build"] == {"context": "..", "dockerfile": "docker/Dockerfile"}
-    assert llmop["ports"] == ["127.0.0.1:8780:8780"]
+    assert "ports" not in llmop  # both listeners are loopback-only inside the container
     assert "./config:/config:ro" in llmop["volumes"]
     assert any(v.startswith("llmop-data:") for v in llmop["volumes"])
     for other, svc in services.items():
-        if other != "llmop":
-            assert "ports" not in svc, f"{other} must not be reachable from outside"
+        assert "ports" not in svc, f"{other} must not be reachable from outside"
 
 
 def test_compose_backends():
@@ -73,16 +72,14 @@ def test_compose_backends():
     host = yaml.safe_load((DOCKER / "compose.host-ollama.yml").read_text(encoding="utf-8"))["services"]
     assert set(host) == {"llmop"}
     assert "host.docker.internal:host-gateway" in host["llmop"]["extra_hosts"]
-    tunnel = yaml.safe_load((DOCKER / "compose.tunnel.yml").read_text(encoding="utf-8"))["services"]
-    assert tunnel["cloudflared"]["command"] == ["tunnel", "--no-autoupdate", "--url", "http://llmop:8780"]
+    assert not (DOCKER / "compose.tunnel.yml").exists()  # llmop starts cloudflared itself
 
 
 def test_docker_config_example_is_valid():
     cfg = parse_config(yaml.safe_load((DOCKER / "config.docker.example.yaml").read_text(encoding="utf-8")))
     assert cfg.server.data_dir == "/data"
-    assert cfg.server.host == "0.0.0.0"
+    assert cfg.listeners.local == 8781 and cfg.listeners.public == 8782
     assert cfg.backends[0].base_url == "http://ollama:11434"
-    assert "172.16.0.0/12" in cfg.server.trusted_proxies
     assert cfg.tunnel.enabled is False
     assert cfg.admin.password_hash.startswith("REPLACE_ME")
     assert cfg.warnings == []
@@ -91,10 +88,12 @@ def test_docker_config_example_is_valid():
 def test_dockerfile_essentials():
     text = (DOCKER / "Dockerfile").read_text(encoding="utf-8")
     for needle in ("FROM python:3.12-slim AS build", "USER 10001", "LLMOP_IN_CONTAINER=1",
-                   "EXPOSE 8780", 'VOLUME ["/data"]', "HEALTHCHECK", "/health",
+                   'VOLUME ["/data"]', "HEALTHCHECK", "127.0.0.1:8781/health",
+                   "/usr/local/bin/cloudflared",
                    'ENTRYPOINT ["llmop", "--config", "/config/config.yaml"]',
-                   'CMD ["serve", "--host", "0.0.0.0"'):
+                   'CMD ["serve"]'):
         assert needle in text, needle
+    assert "--host" not in text and "--port" not in text and "EXPOSE" not in text
     ignore = (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
     assert ignore[ignore.index("*")] == "*" and "!src" in ignore and "!pyproject.toml" in ignore
 

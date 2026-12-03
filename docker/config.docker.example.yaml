@@ -4,19 +4,19 @@
 #   Linux:    cp config.docker.example.yaml config/config.yaml
 # Then set the admin password hash (see docker/README.md). The file is re-read
 # automatically when it changes; no restart needed for backends / model / limits.
-# NOTE (v0.4): the Docker files still describe the old single-listener setup and
-# have not been reworked for the two-listener node yet; see docker/README.md.
+
+# In the container both listeners stay on 127.0.0.1 (as everywhere): the admin page
+# is not reachable from outside the container; use "docker compose exec llmop llmop
+# create-key / keys / usage / tunnel on|off|show-api" instead (see docker/README.md).
 
 server:
-  host: 0.0.0.0            # inside the container. Compose publishes it on 127.0.0.1 only.
-  port: 8780               # the container always listens on 8780; change the LEFT side
-                           # of "ports:" in the compose file to use another host port
   data_dir: /data          # the Docker volume "llmop-data" (LLMOP_DATA_DIR forces it too)
-  session_minutes: 720     # admin login lasts 12 hours
+  session_minutes: 720
   cookie_secure: auto      # auto | always | never
-  # cloudflared runs in another container, so requests arrive from the Docker network.
-  # Trust its X-Forwarded-For / CF-Connecting-IP headers (real visitor IPs, https).
-  trusted_proxies: ["127.0.0.1", "::1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+
+listeners:
+  local: 8781              # admin page + local /v1 (inside the container only)
+  public: 8782             # public API; the tunnel llmop starts points here
 
 # Pick the backend that matches your compose file (only one is needed):
 backends:
@@ -57,8 +57,8 @@ admin:
 # API keys and their limits are managed on the admin page. Tiers: see
 # config.example.yaml in the repository root ("limits").
 
-# In Docker the tunnel runs in its own "cloudflared" container (compose.tunnel.yml),
-# not inside llmop, so keep this disabled here.
+# The tunnel (cloudflared is in the image). "enabled" is only the default for the first
+# start; after that "docker compose exec llmop llmop tunnel on|off" is remembered.
 tunnel:
   enabled: false
   mode: quick
