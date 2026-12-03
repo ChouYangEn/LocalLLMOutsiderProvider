@@ -1,5 +1,5 @@
-"""DISPATCH T-9: the whole node in one process (three real uvicorn listeners on
-loopback, fake LLM backend through httpx.MockTransport, fake tunnels)."""
+"""The whole node in one process (two real uvicorn listeners on loopback, fake LLM
+backend through httpx.MockTransport, fake tunnels)."""
 
 from __future__ import annotations
 
@@ -31,11 +31,9 @@ def make_config(tmp_path, **extra):
         "server": {"data_dir": str(tmp_path / "data"), "access_log": False},
         "backends": [{"name": "ollama", "type": "ollama", "base_url": "http://ollama.test:11434",
                       "max_concurrency": 6}],
-        "accounts": {"alice": {"password_hash": FAST_HASH},
-                     "root": {"password_hash": FAST_HASH, "role": "admin"}},
+        "admin": {"password_hash": FAST_HASH},
         "model": MODEL,
-        "local_account": "root",
-        "listeners": {"local": free_port(), "public_ui": free_port(), "public_api": free_port()},
+        "listeners": {"local": free_port(), "public": free_port()},
     }
     raw.update(extra)
     return parse_config(raw)
@@ -86,8 +84,13 @@ def node_factory(tmp_path, fake_net):
 
 def urls(node):
     ls = node.cfg.listeners
-    return (f"http://127.0.0.1:{ls.local}", f"http://127.0.0.1:{ls.public_ui}",
-            f"http://127.0.0.1:{ls.public_api}")
+    return f"http://127.0.0.1:{ls.local}", f"http://127.0.0.1:{ls.public}"
+
+
+async def admin_login(c: httpx.AsyncClient, local: str) -> dict:
+    r = await c.post(local + "/admin/api/login", json={"password": "pw"})
+    assert r.status_code == 200, r.text
+    return {"X-CSRF-Token": r.json()["csrf_token"]}
 
 
 # --------------------------------------------------------------------------- lifecycle
@@ -95,9 +98,9 @@ async def test_start_local_no_key_public_with_key_and_clean_shutdown(node_factor
     node = node_factory()
     await node.start()
     try:
-        local, ui, api = urls(node)
+        local, api = urls(node)
         state = node.state
-        key, _ = state.store.create_api_key("alice", "k")
+        key, rec = state.store.create_api_key(name="alice")
         link = state.api_link.current_url()
         assert link.startswith(api + "/") and len(link.rsplit("/", 1)[1]) >= 43
         async with client() as c:
@@ -112,12 +115,11 @@ async def test_start_local_no_key_public_with_key_and_clean_shutdown(node_factor
             # the scheduler is wired: the public request went through the queue
             assert state.scheduler.snapshot()["running"] == 0
         users = {row["username"] for row in state.store.recent_usage(None)}
-        assert users == {"root", "alice"}
+        assert users == {"local", rec.id}
     finally:
         await node.stop()
     assert all(s.task.done() for s in node.servers)
-    for port in (node.cfg.listeners.local, node.cfg.listeners.public_ui,
-                 node.cfg.listeners.public_api):
+    for port in (node.cfg.listeners.local, node.cfg.listeners.public):
         with socket.socket() as s:
             s.bind(("127.0.0.1", port))  # the port is free again
 
@@ -126,28 +128,27 @@ async def test_surfaces_are_separate(node_factory):
     node = node_factory()
     await node.start()
     try:
-        local, ui, api = urls(node)
+        local, api = urls(node)
         gate = node.state.api_link.current_url()
         async with client() as c:
-            # public-ui: account website only, no API at all
-            for path in ("/v1/models", "/v1/chat/completions", "/e2e/v1/models", "/worker/ws"):
-                assert (await c.get(ui + path)).status_code == 404, path
-            assert (await c.get(ui + "/ui/login")).status_code == 200
-            # public-api: no login page, no cookies, nothing without the gate
-            for path in ("/", "/ui/login", "/ui/api/session", "/ui/dashboard"):
-                r = await c.get(gate + path)
-                assert r.status_code == 404, path
-                assert "set-cookie" not in r.headers
-            r = await c.post(gate + "/ui/api/login", json={"username": "alice", "password": "pw"})
+            # public: no admin page, no login, no cookies, nothing without the gate
+            for path in ("/", "/admin/api/session", "/admin/api/status", "/static/admin.js"):
+                for base in (api, gate):
+                    r = await c.get(base + path)
+                    assert r.status_code == 404, (base, path)
+                    assert "set-cookie" not in r.headers
+            r = await c.post(gate + "/admin/api/login", json={"password": "pw"})
             assert r.status_code in (404, 405) and "set-cookie" not in r.headers
+            assert (await c.get(gate + "/v1/models")).status_code == 401  # always a key
             for path in ("/v1/models", "/e2e/v1/models", "/health"):
                 assert (await c.get(api + path)).status_code == 404, path
             assert (await c.get(gate + "/health")).status_code == 200
             r = await c.get(gate + "/e2e/v1/models")
             assert r.status_code == 401  # the encrypted relay is mounted (needs a key)
             assert "set-cookie" not in r.headers
-            # local: console + key-less /v1, only for this computer
+            # local: admin page + key-less /v1, only for this computer
             assert (await c.get(local + "/v1/models")).status_code == 200
+            assert (await c.get(local + "/")).status_code == 200
             for headers in ({"Cf-Connecting-Ip": "1.2.3.4"}, {"Host": "evil.example"},
                             {"X-Forwarded-For": "1.2.3.4"}, {"Origin": "https://evil.example"}):
                 r = await c.get(local + "/v1/models", headers=headers)
@@ -160,27 +161,18 @@ async def test_public_host_check_and_body_limit(node_factory):
     node = node_factory(tunnels=True)
     await node.start()
     try:
-        local, ui, api = urls(node)
+        local, api = urls(node)
         gate = f"{api}/{node.state.api_link.gate}"  # the link names the tunnel host
-        ui_host = node.state.tunnels["ui"].url.split("//")[1]
-        api_host = node.state.tunnels["api"].url.split("//")[1]
+        api_host = node.state.tunnel_ctl.manager.url.split("//")[1]
         async with client() as c:
-            assert (await c.get(ui + "/ui/login", headers={"Host": "evil.example"})).status_code == 421
-            assert (await c.get(ui + "/ui/login", headers={"Host": ui_host})).status_code == 200
-            assert (await c.get(ui + "/ui/login", headers={"Host": api_host})).status_code == 421
             assert (await c.get(gate + "/health", headers={"Host": "evil.example"})).status_code == 421
             assert (await c.get(gate + "/health", headers={"Host": api_host})).status_code == 200
-            assert (await c.get(gate + "/health", headers={"Host": ui_host})).status_code == 421
-            big = b"x" * (1024 * 1024 + 10)
-            r = await c.post(ui + "/ui/api/login", content=big,
-                             headers={"Content-Type": "application/json"})
-            assert r.status_code == 413
 
             async def chunks():
                 for _ in range(20):
                     yield b"x" * (1024 * 1024)
 
-            key, _ = node.state.store.create_api_key("alice", "k")
+            key, _ = node.state.store.create_api_key(name="k")
             r = await c.post(gate + "/v1/chat/completions", content=chunks(),
                              headers={"Content-Type": "application/json",
                                       "Authorization": f"Bearer {key}"})
@@ -189,28 +181,60 @@ async def test_public_host_check_and_body_limit(node_factory):
         await node.stop()
 
 
-async def test_guest_key_end_to_end(node_factory, fake_net):
+async def test_tunnel_is_a_runtime_switch(node_factory):
+    """Off at start; the admin API switches it on and off without a restart; the
+    choice is remembered for the next start; the public listener runs either way."""
     node = node_factory()
     await node.start()
     try:
-        store = node.state.store
-        key, rec = store.create_guest_key("visitor", budget_tokens=1000)
-        gate = node.state.api_link.current_url()
+        local, api = urls(node)
+        state = node.state
+        assert state.tunnel_ctl.manager is None or not state.tunnel_ctl.running
+        key, _ = state.store.create_api_key(name="k")
         auth = {"Authorization": f"Bearer {key}"}
         async with client() as c:
-            r = await c.post(gate + "/v1/chat/completions", json=CHAT, headers=auth)
+            h = await admin_login(c, local)
+            st = (await c.get(local + "/admin/api/status")).json()
+            assert st["tunnel"]["enabled"] is False and st["tunnel"]["base_url"] is None
+            r = await c.post(local + "/admin/api/tunnel", json={"enabled": True}, headers=h)
             assert r.status_code == 200, r.text
-            me = (await c.get(gate + "/v1/me", headers=auth)).json()
-            assert me.get("key", {}).get("id", rec.id) == rec.id
-            [row] = store.recent_usage(None)
-            assert row["username"] == f"guest:{rec.id}" and row["key_id"] == rec.id
-            fake_net.ollama.prompt_tokens = 5000  # one large request uses up the budget
-            assert (await c.post(gate + "/v1/chat/completions", json=CHAT,
-                                 headers=auth)).status_code == 200
-            r = await c.post(gate + "/v1/chat/completions", json=CHAT, headers=auth)
-            assert r.status_code == 401 and r.json()["error"]["code"] == "key_exhausted"
+            t = r.json()["tunnel"]
+            mgr = state.tunnel_ctl.manager
+            assert t["enabled"] is True and mgr.starts == 1
+            assert t["base_url"] == f"{mgr.url}/{state.api_link.gate}"
+            assert mgr.local_url.endswith(f":{node.cfg.listeners.public}")  # never the admin port
+            assert node.cfg.listeners.local in mgr.kw["forbidden_ports"]
+            assert state.store.kv_get("tunnel_enabled")[0] == "1"
+            r = await c.post(local + "/admin/api/tunnel", json={"enabled": False}, headers=h)
+            assert r.json()["tunnel"]["enabled"] is False and mgr.stops == 1
+            assert state.store.kv_get("tunnel_enabled")[0] == "0"
+            # the API keeps answering on loopback whatever the tunnel does
+            assert (await c.get(state.api_link.current_url() + "/v1/models",
+                                headers=auth)).status_code == 200
+        # The CLI asks a running node through the store ("llmop tunnel on").
+        state.store.kv_set("tunnel_request", "on")
+        await node.poll_tunnel_request()
+        assert state.tunnel_ctl.running and state.store.kv_get("tunnel_request")[0] == ""
     finally:
         await node.stop()
+
+
+async def test_tunnel_choice_is_remembered_and_cli_flag_overrides(node_factory, tmp_path):
+    node = node_factory(tunnels=None)  # plain "llmop serve"
+    node.state.store.kv_set("tunnel_enabled", "1")
+    await node.start()
+    try:
+        assert node.state.tunnel_ctl.running  # remembered from the admin page
+    finally:
+        await node.stop()
+    node2 = node_factory(tunnels=False)  # llmop serve --no-tunnel
+    node2.state.store.kv_set("tunnel_enabled", "1")
+    await node2.start()
+    try:
+        assert not node2.state.tunnel_ctl.running
+        assert node2.state.store.kv_get("tunnel_enabled")[0] == "1"  # not forgotten
+    finally:
+        await node2.stop()
 
 
 # --------------------------------------------------------------------------- API link
@@ -219,7 +243,7 @@ async def test_rotate_path_old_gate_404_key_still_valid(node_factory):
     await node.start()
     try:
         state = node.state
-        key, _ = state.store.create_api_key("alice", "k")
+        key, _ = state.store.create_api_key(name="k")
         auth = {"Authorization": f"Bearer {key}"}
         old = state.api_link.current_url()
         async with client() as c:
@@ -241,28 +265,25 @@ async def test_rotate_path_old_gate_404_key_still_valid(node_factory):
         await node.stop()
 
 
-async def test_rotate_with_new_host_restarts_only_the_api_tunnel(node_factory):
+async def test_rotate_with_new_host_restarts_the_tunnel(node_factory):
     node = node_factory(tunnels=True)
     await node.start()
     try:
         state = node.state
-        ui, api = state.tunnels["ui"], state.tunnels["api"]
-        assert state.tunnel is ui and ui.starts == 1 and api.starts == 1
-        assert ui.local_url.endswith(f":{node.cfg.listeners.public_ui}")
-        assert api.local_url.endswith(f":{node.cfg.listeners.public_api}")
+        api = state.tunnel_ctl.manager
+        assert api.starts == 1
+        assert api.local_url.endswith(f":{node.cfg.listeners.public}")
         forbidden = api.kw["forbidden_ports"]
         assert node.cfg.listeners.local in forbidden and 11434 in forbidden
         old_link = state.api_link.current_url()
         assert old_link.startswith(api.url + "/")
-        key, _ = state.store.create_api_key("alice", "k")
+        key, _ = state.store.create_api_key(name="k")
         result = await state.api_link.rotate(change_host=True, reason="leaked")
-        new_api = state.tunnels["api"]
+        new_api = state.tunnel_ctl.manager
         assert new_api is not api and new_api.starts == 1 and api.stops == 1
-        assert state.tunnels["ui"] is ui and ui.starts == 1 and ui.stops == 0
         assert result["change_host"] is True
         assert state.api_link.current_url().startswith(new_api.url + "/")
-        # the old gate is gone; the key keeps working on the new link (through loopback)
-        _, _, api_local = urls(node)
+        _, api_local = urls(node)
         new_gate = state.api_link.current_url().rsplit("/", 1)[1]
         old_gate = old_link.rsplit("/", 1)[1]
         auth = {"Authorization": f"Bearer {key}"}
@@ -274,24 +295,22 @@ async def test_rotate_with_new_host_restarts_only_the_api_tunnel(node_factory):
         assert old_gate not in json.dumps(state.api_link.audit_entries())
     finally:
         await node.stop()
-    assert ui.stops == 1 and state.tunnels["api"].stops == 1
+    assert state.tunnel_ctl.manager.stops == 1
 
 
-async def test_rotate_via_the_local_console(node_factory):
-    """The console button (T-8 web route) reaches ApiLink.rotate."""
+async def test_rotate_via_the_admin_api(node_factory):
     node = node_factory()
     await node.start()
     try:
-        local, _, _ = urls(node)
+        local, _ = urls(node)
         old = node.state.api_link.current_url()
         async with client() as c:
-            r = await c.post(local + "/ui/api/login", json={"username": "root", "password": "pw"})
+            h = await admin_login(c, local)
+            r = await c.post(local + "/admin/api/tunnel/rotate", json={}, headers=h)
             assert r.status_code == 200, r.text
-            csrf = r.json()["csrf"]
-            r = await c.post(local + "/ui/api/admin/api-link/rotate", json={"reason": "button"},
-                             headers={"X-CSRF-Token": csrf})
-            assert r.status_code == 200, r.text
-            assert r.json()["api_link"]["url"] == node.state.api_link.current_url() != old
+            assert node.state.api_link.current_url() != old
+            st = (await c.get(local + "/admin/api/status")).json()
+            assert st["public"]["base_url"] == node.state.api_link.current_url()
     finally:
         await node.stop()
 
@@ -321,7 +340,7 @@ async def test_cli_rotation_in_another_process_is_picked_up(node_factory, tmp_pa
 async def test_busy_port_refuses_to_start(node_factory):
     node = node_factory()
     with socket.socket() as busy:
-        busy.bind(("127.0.0.1", node.cfg.listeners.public_ui))
+        busy.bind(("127.0.0.1", node.cfg.listeners.public))
         busy.listen()
         with pytest.raises(NodeError, match="cannot listen"):
             await node.start()

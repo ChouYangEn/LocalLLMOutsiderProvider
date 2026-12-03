@@ -99,12 +99,15 @@ def _meter(used: int, limit: int) -> dict:
 
 
 class QuotaManager:
-    """``config`` is a callable returning the current :class:`Config` (or a
-    :class:`~llmop.config.ConfigHolder`, whose ``get`` is used)."""
+    """``config`` is a :class:`Config`, a callable returning the current one, or a
+    :class:`~llmop.config.ConfigHolder` (whose ``get`` is used)."""
 
     def __init__(self, store: Store, config: Any, *, clock: Callable[[], float] = time.time):
         self.store = store
-        self._config = config.get if hasattr(config, "get") else config
+        if isinstance(config, Config):
+            self._config = lambda: config
+        else:
+            self._config = config.get if hasattr(config, "get") else config
         self._clock = clock
         self._lock = threading.Lock()
         self._minute: dict[str, deque] = defaultdict(deque)

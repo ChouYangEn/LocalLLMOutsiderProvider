@@ -571,12 +571,11 @@ class FakeGateway:
 
 
 class WebClient:
-    """登入某個入口（本機控制台或帳號網站）後，以 /ui/api/* 操作。"""
+    """The admin page's client: logs in to /admin/api/* on the local listener."""
 
     def __init__(self, base_url: str) -> None:
         self.base_url = base_url
-        # cookie 的網域是 IP 位址（127.0.0.1），aiohttp 預設的 cookie jar 不收，所以要 unsafe=True。
-        # 每個入口各用一個 session：瀏覽器的 cookie 不分 port，但測試要分清楚是哪個入口發的。
+        # The cookie domain is an IP (127.0.0.1); aiohttp's default jar ignores it.
         self.session = aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True))
         self.csrf = ""
 
@@ -590,12 +589,12 @@ class WebClient:
                 return cookie.value
         return ""
 
-    async def login(self, username: str, password: str) -> dict:
-        async with self.session.post(self.base_url + "/ui/api/login",
-                                     json={"username": username, "password": password}) as resp:
+    async def login(self, password: str) -> dict:
+        async with self.session.post(self.base_url + "/admin/api/login",
+                                     json={"password": password}) as resp:
             data = await resp.json()
             assert resp.status == 200, data
-        self.csrf = data["csrf"]
+        self.csrf = data["csrf_token"]
         return data
 
     async def call(self, method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
@@ -608,46 +607,40 @@ class WebClient:
             except ValueError:
                 return resp.status, {"text": await resp.text()}
 
-    # -- 控制台（管理員） --------------------------------------------------
-
-    async def overview(self) -> dict:
-        status, data = await self.call("GET", "/ui/api/admin/overview")
+    async def status(self) -> dict:
+        status, data = await self.call("GET", "/admin/api/status")
         assert status == 200, data
         return data
 
     async def create_worker(self, name: str) -> tuple[dict, str]:
-        status, data = await self.call("POST", "/ui/api/admin/workers", {"name": name})
+        status, data = await self.call("POST", "/admin/api/workers", {"name": name})
         assert status == 201, data
-        return data["worker"], data["reg_token"]
+        return data["worker"], data["registration_token"]
 
     async def workers(self) -> list[dict]:
-        return (await self.overview())["workers"]
+        status, data = await self.call("GET", "/admin/api/workers")
+        assert status == 200, data
+        return data["workers"]
 
     async def worker(self, worker_id: str) -> dict:
         return next(w for w in await self.workers() if w["id"] == worker_id)
 
-    async def create_guest_key(self, label: str, budget_tokens: int, **extra) -> tuple[dict, str]:
-        status, data = await self.call("POST", "/ui/api/admin/guest-keys",
-                                       {"label": label, "budget_tokens": budget_tokens, **extra})
-        assert status == 201, data
-        return data["record"], data["key"]
-
-    # -- 帳號網站（使用者自己的 key） ------------------------------------------
-
     async def create_key(self, name: str, *, sig_public_key: str | None = None,
-                         encryption: str = "optional") -> tuple[dict, str]:
-        status, data = await self.call("POST", "/ui/api/keys", {
-            "name": name, "sig_public_key": sig_public_key, "encryption": encryption})
+                         encryption: str = "optional", **extra) -> tuple[dict, str]:
+        body = {"name": name, "encryption": encryption, **extra}
+        if sig_public_key:
+            body["sig_public_key"] = sig_public_key
+        status, data = await self.call("POST", "/admin/api/keys", body)
         assert status == 201, data
-        return data["record"], data["key"]
+        return data["key"], data["secret"]
 
-    async def portal(self) -> dict:
-        status, data = await self.call("GET", "/ui/api/portal")
+    async def keys(self) -> list[dict]:
+        status, data = await self.call("GET", "/admin/api/keys")
         assert status == 200, data
-        return data
+        return data["keys"]
 
     async def revoke_key(self, key_id: str) -> None:
-        status, data = await self.call("DELETE", f"/ui/api/keys/{key_id}")
+        status, data = await self.call("DELETE", f"/admin/api/keys/{key_id}")
         assert status == 200, data
 
 
@@ -747,8 +740,7 @@ class Stack:
     config_path: Path
     home: Path  # LLMOP_HOME（worker／client 的檔案）
     relay: RecordingRelay  # API 隧道的位置：用戶端與 worker 都經過這裡
-    console: WebClient  # 管理員（root）登入本機控制台
-    portal: WebClient  # alice 登入帳號網站
+    console: WebClient  # the admin, logged in on the local listener
     backends: dict[str, FakeBackend]
     worker: WorkerRunner
     worker_id: str
@@ -782,13 +774,9 @@ class Stack:
         return f"http://127.0.0.1:{self.cfg.listeners.local}"
 
     @property
-    def ui_url(self) -> str:
-        return f"http://127.0.0.1:{self.cfg.listeners.public_ui}"
-
-    @property
     def api_url(self) -> str:
         """public-api 入口（直接連，不經過錄音轉送器），不含 gate。"""
-        return f"http://127.0.0.1:{self.cfg.listeners.public_api}"
+        return f"http://127.0.0.1:{self.cfg.listeners.public}"
 
     @property
     def gateway_url(self) -> str:

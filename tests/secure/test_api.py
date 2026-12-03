@@ -14,7 +14,7 @@ from llmop import crypto
 from llmop.protocol import MAX_BODY_BYTES, b64u_decode, b64u_encode
 from llmop.secure import api
 
-from .conftest import DEFAULT_USAGE, wait_until
+from .conftest import wait_until
 
 
 def assert_error(status: int, body: dict, expected_status: int, code: str, request_id: str | None = None) -> None:
@@ -58,14 +58,14 @@ async def test_happy_path(gateway):
     assert (status, polled) == (200, data)
     # worker 回報的用量寫進 usage_events（usage_source="worker"）。
     [event] = gateway.usage_events(api_client.key_id)
-    assert event["username"] == "alice"
+    assert event["username"] == api_client.key_id
     assert event["usage_source"] == "worker"
     assert event["status"] == "ok"
     assert event["backend"] == "家裡的電腦"
     assert event["model"] == "m1"
     assert (event["prompt_tokens"], event["completion_tokens"], event["total_tokens"]) == (7, 11, 18)
     # 額度租約已釋放，排程器的名額也還回去了。
-    assert gateway.state.quota._inflight.get("alice", 0) == 0
+    assert gateway.state.quota._running.get(api_client.key_id, 0) == 0
     await wait_until(lambda: gateway.state.scheduler.running == 0)
 
 
@@ -135,18 +135,6 @@ async def test_poll_requires_api_key(gateway):
     status, data = await gateway.get("/e2e/v1/requests/abc")
     assert status == 401
     assert data["error"]["code"] == "unauthorized"
-
-
-async def test_guest_key_without_account(gateway):
-    """GUEST key（沒有帳號）也能用加密面；用量記在那把 key 上。"""
-    worker = await gateway.connect_worker()
-    guest = gateway.new_api_client(guest=True)
-    envelope, opener = guest.seal(worker.public)
-    status, data = await gateway.post(guest, envelope)
-    assert status == 200 and opener.open(data["sealed"])["ok"] is True
-    [event] = gateway.usage_events(guest.key_id)
-    assert (event["username"], event["usage_source"], event["total_tokens"]) == (f"guest:{guest.key_id}", "worker", 18)
-    assert gateway.state.usage.status(None, gateway.store.get_api_key(guest.key_id))  # 查得到
 
 
 # ---------------------------------------------------------------------------
@@ -292,73 +280,6 @@ async def test_duplicate_request_id(gateway):
 # ---------------------------------------------------------------------------
 
 
-async def test_request_quota(make_gateway):
-    gw = await make_gateway(quota={"requests_per_day": 1})
-    worker = await gw.connect_worker()
-    api_client = gw.new_api_client()
-    first, _ = api_client.seal(worker.public)
-    assert (await gw.post(api_client, first))[0] == 200
-    second, _ = api_client.seal(worker.public)
-    status, data = await gw.post(api_client, second)
-    assert_error(status, data, 429, "quota_exceeded", second.header.request_id)
-    assert len(worker.received) == 1
-
-
-async def test_token_quota_is_charged_after_the_fact(make_gateway):
-    """D5：事後記帳，不預扣 max_tokens。用完之後的下一筆才被擋。"""
-    gw = await make_gateway(quota={"tokens_per_day": 20})
-    worker = await gw.connect_worker()
-    api_client = gw.new_api_client()
-    # 7 + 11 = 18 < 20：第二筆還可以（即使 max_tokens 很大）；之後 36 ≥ 20 就被擋。
-    for _ in range(2):
-        envelope, _ = api_client.seal(worker.public, max_tokens=1000)
-        assert (await gw.post(api_client, envelope))[0] == 200
-    over, _ = api_client.seal(worker.public, max_tokens=1)
-    status, data = await gw.post(api_client, over)
-    assert_error(status, data, 429, "quota_exceeded", over.header.request_id)
-
-
-async def test_quota_checked_before_routing(make_gateway):
-    """額度用完的 GUEST key：即使沒有 worker 持有這個 key_id，也先回額度錯誤（401，key 已失效）。"""
-    gw = await make_gateway()
-    guest = gw.new_api_client(guest=True, budget_tokens=10)
-    key = gw.store.get_api_key(guest.key_id)
-    gw.state.usage.charge(10, None, key)
-    envelope, _ = guest.seal(crypto.public_raw(crypto.generate_worker_key()))
-    status, data = await gw.post(guest, envelope)
-    assert_error(status, data, 401, "unauthorized", envelope.header.request_id)
-    assert "exhausted" in data["error"]["message"]
-
-
-async def test_usage_bucket_empty_gives_retry_after(make_gateway):
-    """GUEST 的 1.5 小時桶見底：429 並附 Retry-After（TIERS 3）。"""
-    gw = await make_gateway()
-    worker = await gw.connect_worker()
-    guest = gw.new_api_client(guest=True, budget_tokens=10_000_000)
-    key = gw.store.get_api_key(guest.key_id)
-    gw.state.usage.charge(30_000, None, key)  # 桶 20,000 → 欠到下限
-    envelope, _ = guest.seal(worker.public)
-    async with gw.http.post(gw.base + "/e2e/v1/chat/completions", json=envelope.to_json(),
-                            headers=guest.headers) as resp:
-        status, data, retry = resp.status, await resp.json(), resp.headers.get("Retry-After")
-    assert_error(status, data, 429, "quota_exceeded", envelope.header.request_id)
-    assert retry is not None and int(retry) > 0
-    assert worker.received == []
-
-
-async def test_worker_usage_is_charged_to_usage_tables(gateway):
-    worker = await gateway.connect_worker()
-    api_client = gateway.new_api_client()
-    account = gateway.config.account("alice")
-    before = gateway.state.usage.status(account)
-    envelope, _ = api_client.seal(worker.public)
-    assert (await gateway.post(api_client, envelope))[0] == 200
-    after = gateway.state.usage.status(account)
-    assert before != after
-    row = gateway.store.get_bucket("acct:alice")
-    assert row["period_used"] == sum(DEFAULT_USAGE)
-
-
 async def test_unknown_key_id(gateway):
     await gateway.connect_worker()
     api_client = gateway.new_api_client()
@@ -367,7 +288,7 @@ async def test_unknown_key_id(gateway):
     assert_error(status, data, 404, "unknown_key_id", envelope.header.request_id)
     # 被拒絕的請求不記用量，租約也已釋放。
     assert requests_counted(gateway, api_client) == 0
-    assert gateway.state.quota._inflight.get("alice", 0) == 0
+    assert gateway.state.quota._running.get(api_client.key_id, 0) == 0
 
 
 async def test_model_not_served(gateway):
@@ -386,7 +307,8 @@ async def test_model_not_served(gateway):
 
 async def test_account_queue_limit(make_gateway):
     """B 的 worker_busy → 每帳號排隊上限：429 queue_wait＋Retry-After，不記用量。"""
-    gw = await make_gateway(sync_wait_seconds=0.01, scheduler={"max_per_account": 2})
+    gw = await make_gateway(sync_wait_seconds=0.01, scheduler={"max_per_account": 2},
+                            limits={"max_concurrent": 1})
     worker = await gw.connect_worker(max_concurrency=1, silent=True)
     api_client = gw.new_api_client()
     # NORMAL 同時 1 筆：第 1 筆在跑，第 2、3 筆排隊。
@@ -404,7 +326,7 @@ async def test_account_queue_limit(make_gateway):
 
 async def test_queue_full_then_recovers(make_gateway):
     """B 的 gateway_busy → 排隊總長已滿：503 gateway_busy；一筆完成後就有空位。"""
-    gw = await make_gateway(sync_wait_seconds=0.01, tier="vip3",
+    gw = await make_gateway(sync_wait_seconds=0.01,
                             scheduler={"slots": 1, "max_length": 1, "max_per_account": 10})
     worker = await gw.connect_worker(max_concurrency=4, silent=True)
     api_client = gw.new_api_client()
@@ -430,7 +352,7 @@ async def test_queue_full_then_recovers(make_gateway):
 
 
 async def test_queue_wait_timeout(make_gateway):
-    gw = await make_gateway(sync_wait_seconds=5, tier="vip3",
+    gw = await make_gateway(sync_wait_seconds=5,
                             scheduler={"slots": 1, "max_wait_seconds": {"public": 0.1}})
     worker = await gw.connect_worker(silent=True)
     alice = gw.new_api_client("alice")
@@ -450,53 +372,12 @@ async def test_queue_wait_timeout(make_gateway):
     assert requests_counted(gw, alice) == 1
 
 
-async def test_low_tier_queues_behind_others(make_gateway):
-    """用量表判定為 LOW 的帳號用 low 順位排隊（准入結果傳給排程器）。"""
-    gw = await make_gateway(sync_wait_seconds=0.05, scheduler={"slots": 1})
-    worker = await gw.connect_worker(silent=True)
-    alice, bob = gw.new_api_client("alice"), gw.new_api_client("bob")
-    gw.state.usage.charge(80_000, gw.config.account("alice"))  # alice 的桶見底 → LOW
-    blocker, _ = bob.seal(worker.public)
-    assert (await gw.post(bob, blocker))[0] == 202
-    low, _ = alice.seal(worker.public)
-    assert (await gw.post(alice, low))[0] == 202
-    normal, _ = bob.seal(worker.public)
-    assert (await gw.post(bob, normal))[0] == 202
-    status, data = await gw.poll(alice, low.header.request_id)
-    assert data["queue"]["position"] == 2  # bob 後到但排在前面
-    tickets = {j.request_id: j.ticket.tier for j in gw.hub.jobs.values()}
-    assert tickets[low.header.request_id] == "low"
-
-
 # ---------------------------------------------------------------------------
 # 用量計數
 # ---------------------------------------------------------------------------
 
 
-async def test_quota_counts_and_new_day(make_gateway, monkeypatch):
-    gw = await make_gateway(quota={"requests_per_day": 2})
-    worker = await gw.connect_worker()
-    api_client = gw.new_api_client()
-    day1 = 1_800_000_000
-    monkeypatch.setattr(api, "_now", lambda: day1)
 
-    for expected in (1, 2):
-        envelope, _ = api_client.seal(worker.public, now=day1)
-        assert (await gw.post(api_client, envelope))[0] == 200
-        events = gw.usage_events(api_client.key_id)
-        assert len(events) == expected
-        assert sum(e["prompt_tokens"] for e in events) == DEFAULT_USAGE[0] * expected
-        assert sum(e["completion_tokens"] for e in events) == DEFAULT_USAGE[1] * expected
-        assert all(e["ts"] == day1 for e in events)
-    envelope, _ = api_client.seal(worker.public, now=day1)
-    assert (await gw.post(api_client, envelope))[0] == 429
-    assert len(gw.usage_events(api_client.key_id)) == 2
-
-    day2 = day1 + 86_400
-    monkeypatch.setattr(api, "_now", lambda: day2)
-    envelope, _ = api_client.seal(worker.public, now=day2)
-    assert (await gw.post(api_client, envelope))[0] == 200
-    assert len(gw.usage_events(api_client.key_id)) == 3
 
 
 async def test_sealed_error_reply_is_done_with_zero_usage(make_gateway):
@@ -571,3 +452,51 @@ async def test_results_are_purged_after_ttl(gateway, monkeypatch):
     assert gateway.hub.purge() == 1
     status, data = await gateway.poll(api_client, envelope.header.request_id)
     assert_error(status, data, 404, "unknown_request", envelope.header.request_id)
+
+
+
+# ---------------------------------------------------------------------------
+# Per-key limits (rolling window)
+# ---------------------------------------------------------------------------
+
+
+async def test_requests_per_window_limit(make_gateway):
+    gw = await make_gateway(limits={"requests_per_window": 1})
+    worker = await gw.connect_worker()
+    api_client = gw.new_api_client()
+    first, _ = api_client.seal(worker.public)
+    assert (await gw.post(api_client, first))[0] == 200
+    second, _ = api_client.seal(worker.public)
+    status, data, headers = await gw.post_raw(json_body=second.to_json(), headers=api_client.headers)
+    assert_error(status, data, 429, "quota_exceeded", second.header.request_id)
+    assert int(headers["Retry-After"]) >= 1
+    assert len(worker.received) == 1
+
+
+async def test_output_token_limit_charged_after_the_fact(make_gateway):
+    """Usage is recorded after the call; the next request is the one refused."""
+    gw = await make_gateway(limits={"output_tokens_per_window": 20})
+    worker = await gw.connect_worker()
+    api_client = gw.new_api_client()
+    for _ in range(2):  # 11 + 11 = 22 >= 20 after the second
+        envelope, _ = api_client.seal(worker.public, max_tokens=1000)
+        assert (await gw.post(api_client, envelope))[0] == 200
+    over, _ = api_client.seal(worker.public, max_tokens=1)
+    status, data = await gw.post(api_client, over)
+    assert_error(status, data, 429, "quota_exceeded", over.header.request_id)
+
+
+async def test_window_rolls_over(make_gateway, monkeypatch):
+    gw = await make_gateway(limits={"requests_per_window": 1}, window_hours=1)
+    worker = await gw.connect_worker()
+    api_client = gw.new_api_client()
+    t0 = 1_800_000_000
+    monkeypatch.setattr(api, "_now", lambda: t0)
+    envelope, _ = api_client.seal(worker.public, now=t0)
+    assert (await gw.post(api_client, envelope))[0] == 200
+    envelope, _ = api_client.seal(worker.public, now=t0)
+    assert (await gw.post(api_client, envelope))[0] == 429
+    monkeypatch.setattr(api, "_now", lambda: t0 + 3601)
+    envelope, _ = api_client.seal(worker.public, now=t0 + 3601)
+    assert (await gw.post(api_client, envelope))[0] == 200
+    assert len(gw.usage_events(api_client.key_id)) == 2

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 
 import pytest
@@ -9,47 +10,69 @@ import yaml
 
 from llmop import security
 from llmop.config import ConfigError, ConfigHolder, load_config, model_allowed, parse_config
-from llmop.quota import QuotaDenied, QuotaManager, day_start
+from llmop.quota import QuotaDenied, QuotaManager, custom_limits, queue_tier
 from llmop.store import Store, UsageEvent
 
 FAST_HASH = security.hash_password("pw", n=2**10)
+T0 = 1_800_000_000.0
 
 
-def make_cfg(**quota):
-    return parse_config({
-        "backends": [{"name": "ollama", "type": "ollama"}],
-        "default_quota": {"tokens_per_day": 100, **quota},
-        "accounts": {
-            "alice": {"password_hash": FAST_HASH},
-            "root": {"password_hash": FAST_HASH, "role": "admin", "quota": {"tokens_per_day": 0}},
-        },
-    })
+def make_cfg(**tier):
+    """Config whose default tier ("standard") has exactly ``tier`` (others unlimited)."""
+    base = {"requests_per_minute": 0, "max_concurrent": 0,
+            "input_tokens_per_window": 0, "output_tokens_per_window": 0}
+    return parse_config({"admin": {"password_hash": FAST_HASH},
+                         "limits": {"window_hours": 5, "tiers": {"standard": {**base, **tier}}}})
 
 
 # ------------------------------------------------------------------ config
-def test_example_config_parses_except_placeholder():
-    cfg = load_config("config.example.yaml")
+def test_example_config_parses():
+    from pathlib import Path
+    import llmop
+    cfg = load_config(Path(llmop.__file__).parent / "examples" / "config.example.yaml")
     assert cfg.backends[0].type == "ollama"
-    assert cfg.accounts["admin"].is_admin
-    assert cfg.accounts["admin"].quota.tokens_per_day == 0
-    assert cfg.accounts["admin"].quota.requests_per_minute == 20  # from default_quota
+    assert cfg.limits.default_tier == "standard"
+    assert set(cfg.limits.tiers) >= {"light", "standard", "vip", "unlimited"}
+    assert cfg.listeners.local == 8781 and cfg.listeners.public == 8782
 
 
-def test_quota_inherits_and_overrides():
-    cfg = make_cfg(requests_per_minute=5)
-    assert cfg.accounts["alice"].quota.tokens_per_day == 100
-    assert cfg.accounts["alice"].quota.requests_per_minute == 5
-    assert cfg.accounts["root"].quota.tokens_per_day == 0
+def test_default_tiers_are_sized_for_agents():
+    cfg = parse_config({})
+    std = cfg.tier("standard")
+    assert std.input_tokens_per_window == 8_000_000
+    assert std.output_tokens_per_window == 600_000
+    assert std.requests_per_minute == 30 and std.max_concurrent == 2
+    assert cfg.tier("unlimited").input_tokens_per_window == 0
+    assert cfg.limits.window_seconds == 5 * 3600
+    assert cfg.tier("nope") == std  # unknown tier falls back to the default tier
+
+
+def test_tiers_merge_with_defaults():
+    cfg = parse_config({"limits": {"tiers": {"light": {"requests_per_minute": 3},
+                                              "team": {"input_tokens_per_window": 5}}}})
+    assert cfg.tier("light").requests_per_minute == 3
+    assert cfg.tier("light").input_tokens_per_window == 2_000_000  # kept from default
+    assert cfg.tier("team").input_tokens_per_window == 5
+
+
+def test_legacy_keys_are_ignored_with_a_warning():
+    cfg = parse_config({"accounts": {"admin": {"password_hash": FAST_HASH, "role": "admin"}},
+                        "default_quota": {"tokens_per_day": 5},
+                        "tunnels": {"api": {"enabled": True, "mode": "quick"}},
+                        "listeners": {"public_api": 9000, "public_ui": 9001}})
+    assert cfg.listeners.public == 9000
+    assert cfg.warnings and any("accounts" in w for w in cfg.warnings)
 
 
 @pytest.mark.parametrize("raw, msg", [
     ({"backends": [{"type": "nope"}]}, "type"),
-    ({"accounts": {"a": {}}}, "password_hash"),
-    ({"accounts": {"a": {"password_hash": "x", "role": "god"}}}, "role"),
-    ({"accounts": {"a b": {"password_hash": "x"}}}, "username"),
-    ({"default_quota": {"bogus": 1}}, "quota"),
     ({"server": {"bogus": 1}}, "server"),
     ({"backends": [{"type": "ollama"}, {"type": "ollama"}]}, "unique"),
+    ({"limits": {"tiers": {"x": {"bogus": 1}}}}, "bogus"),
+    ({"limits": {"tiers": {"x": {"priority": 9}}}}, "priority"),
+    ({"limits": {"default_tier": "nope"}}, "default_tier"),
+    ({"limits": {"window_hours": 0}}, "window_hours"),
+    ({"bogus_top": 1}, "bogus_top"),
 ])
 def test_config_errors(raw, msg):
     with pytest.raises(ConfigError, match=msg):
@@ -77,18 +100,16 @@ def test_model_allowed():
 
 def test_config_holder_reload_and_keeps_last_good(tmp_path):
     p = tmp_path / "c.yaml"
-    p.write_text(yaml.safe_dump({"accounts": {"a": {"password_hash": "x"}}}), encoding="utf-8")
+    p.write_text(yaml.safe_dump({"model": "a"}), encoding="utf-8")
     holder = ConfigHolder(load_config(p))
-    assert "a" in holder.get().accounts
-    time.sleep(0.01)
-    p.write_text(yaml.safe_dump({"accounts": {"b": {"password_hash": "x"}}}), encoding="utf-8")
-    import os
+    assert holder.get().model == "a"
+    p.write_text(yaml.safe_dump({"model": "b"}), encoding="utf-8")
     os.utime(p, (time.time() + 5, time.time() + 5))
-    assert "b" in holder.get().accounts
-    p.write_text("accounts: {c: {}}", encoding="utf-8")  # invalid: no password_hash
+    assert holder.get().model == "b"
+    p.write_text("server: {bogus: 1}", encoding="utf-8")
     os.utime(p, (time.time() + 10, time.time() + 10))
-    assert "b" in holder.get().accounts
-    assert "password_hash" in holder.last_error
+    assert holder.get().model == "b"
+    assert "bogus" in holder.last_error
 
 
 def test_data_path_relative_to_config(tmp_path):
@@ -115,20 +136,25 @@ def test_api_key_format():
 # ------------------------------------------------------------------ store
 def test_api_key_lifecycle():
     s = Store(":memory:")
-    key, rec = s.create_api_key("alice", "laptop")
+    key, rec = s.create_api_key(name="laptop", note="n", tier="vip")
     assert s.find_api_key(key).id == rec.id
+    assert (rec.name, rec.note, rec.tier, rec.state) == ("laptop", "n", "vip", "active")
     assert s.find_api_key(key + "x") is None
-    assert s.count_active_keys("alice") == 1
-    assert not s.revoke_api_key(rec.id, username="bob")
-    assert s.revoke_api_key(rec.id, username="alice")
+    s.update_api_key(rec.id, {"name": "desk", "disabled": True,
+                              "limits": {"requests_per_minute": 3}})
+    got = s.get_api_key(rec.id)
+    assert (got.name, got.state, got.usable, got.limits) == (
+        "desk", "disabled", False, {"requests_per_minute": 3})
+    assert s.revoke_api_key(rec.id)
     assert s.find_api_key(key) is None
-    assert s.list_api_keys("alice") == []
-    assert len(s.list_api_keys("alice", include_revoked=True)) == 1
+    assert s.get_api_key(rec.id).state == "revoked"
+    assert s.list_api_keys() == []
+    assert len(s.list_api_keys(include_revoked=True)) == 1
 
 
 def test_expired_key_rejected():
     s = Store(":memory:")
-    key, _ = s.create_api_key("alice", expires_at=time.time() - 1)
+    key, _ = s.create_api_key(expires_at=time.time() - 1)
     assert s.find_api_key(key) is None
 
 
@@ -167,71 +193,119 @@ def test_kv():
 
 
 # ------------------------------------------------------------------ quota
-def test_quota_daily_tokens_and_clamp():
-    cfg = make_cfg(max_tokens_per_request=50)
+def test_unlimited_without_key():
+    qm = QuotaManager(Store(":memory:"), make_cfg(requests_per_minute=1))
+    for _ in range(3):
+        lease = qm.acquire(None)
+        assert lease.max_tokens is None
+        lease.release()
+
+
+def test_input_token_window_and_cooldown():
+    t = [T0]
     s = Store(":memory:")
-    qm = QuotaManager(s)
-    alice = cfg.accounts["alice"]
-    lease = qm.acquire(alice)
+    qm = QuotaManager(s, make_cfg(input_tokens_per_window=100), clock=lambda: t[0])
+    _, key = s.create_api_key(name="agent")
+    s.record_usage(UsageEvent(key.id, "chat.completions", "m", "b", 60, 1, key_id=key.id, ts=T0 - 3600))
+    qm.acquire(key).release()  # 60 < 100
+    s.record_usage(UsageEvent(key.id, "chat.completions", "m", "b", 50, 1, key_id=key.id, ts=T0))
+    with pytest.raises(QuotaDenied) as e:
+        qm.acquire(key)
+    assert e.value.code == "tokens_limit_exceeded" and e.value.status == 429
+    # The 60 tokens from an hour ago leave the 5 h window in 4 h; then 50 < 100.
+    assert e.value.retry_after == 4 * 3600
+    st = qm.status(key)
+    assert st["cooldown"]["active"] and st["cooldown"]["reason"] == "input_tokens"
+    assert st["cooldown"]["until"] == pytest.approx(T0 + 4 * 3600, abs=1)
+    assert st["usage"]["input_tokens"]["used"] == 110
+    assert st["usage"]["input_tokens"]["remaining"] == 0
+    t[0] += 4 * 3600 + 1
+    qm.acquire(key).release()
+    assert not qm.status(key)["cooldown"]["active"]
+
+
+def test_output_tokens_and_requests_per_window():
+    s = Store(":memory:")
+    qm = QuotaManager(s, make_cfg(output_tokens_per_window=10, requests_per_window=5),
+                      clock=lambda: T0)
+    _, key = s.create_api_key(name="a")
+    s.record_usage(UsageEvent(key.id, "chat.completions", "m", "b", 1, 10, key_id=key.id, ts=T0 - 10))
+    with pytest.raises(QuotaDenied) as e:
+        qm.acquire(key)
+    assert e.value.reason == "output_tokens"
+    _, key2 = s.create_api_key(name="b")
+    for _ in range(5):
+        s.record_usage(UsageEvent(key2.id, "chat.completions", "m", "b", 1, 1, key_id=key2.id, ts=T0 - 10))
+    with pytest.raises(QuotaDenied) as e:
+        qm.acquire(key2)
+    assert e.value.reason == "requests_per_window" and e.value.code == "rate_limit_exceeded"
+
+
+def test_rpm_and_concurrency():
+    t = [T0]
+    s = Store(":memory:")
+    qm = QuotaManager(s, make_cfg(requests_per_minute=2, max_concurrent=1), clock=lambda: t[0])
+    _, key = s.create_api_key(name="a")
+    lease = qm.acquire(key)
+    assert lease.max_concurrent == 1  # passed on to the scheduler
+    assert qm.status(key)["running"] == 1
+    lease.release()
+    lease.release()  # idempotent
+    assert qm.status(key)["running"] == 0
+    qm.acquire(key).release()  # 2 requests in this minute (the first lease above + this)
+    with pytest.raises(QuotaDenied) as e:
+        qm.acquire(key)
+    assert e.value.reason == "requests_per_minute" and 1 <= e.value.retry_after <= 60
+    t[0] += 61
+    qm.acquire(key).release()
+
+
+def test_custom_limits_override_the_tier():
+    s = Store(":memory:")
+    qm = QuotaManager(s, make_cfg(input_tokens_per_window=100), clock=lambda: T0)
+    _, key = s.create_api_key(name="a", limits={"input_tokens_per_window": 0,
+                                                 "max_output_tokens": 50})
+    lim = qm.limits(key)
+    assert lim.input_tokens_per_window == 0 and lim.max_output_tokens == 50
+    s.record_usage(UsageEvent(key.id, "chat.completions", "m", "b", 1000, 1, key_id=key.id, ts=T0))
+    lease = qm.acquire(key)
     assert lease.max_tokens == 50
     lease.release()
-    s.record_usage(UsageEvent("alice", "chat.completions", "m", "b", 80, 0))
-    lease = qm.acquire(alice)
-    assert lease.max_tokens == 20  # 100 - 80 left today
-    lease.release()
-    s.record_usage(UsageEvent("alice", "chat.completions", "m", "b", 30, 0))
-    with pytest.raises(QuotaDenied) as e:
-        qm.acquire(alice)
-    assert e.value.code == "insufficient_quota" and e.value.retry_after > 0
+    _, vip = s.create_api_key(name="v", tier="vip")
+    assert qm.limits(vip).input_tokens_per_window == 30_000_000
+    assert qm.status(vip)["tier"] == "vip"
 
 
-def test_quota_unlimited_admin():
-    cfg = make_cfg()
-    qm = QuotaManager(Store(":memory:"))
-    lease = qm.acquire(cfg.accounts["root"])
-    assert lease.max_tokens is None
-    lease.release()
-
-
-def test_quota_rpm_and_concurrency():
-    cfg = make_cfg(requests_per_minute=2, max_concurrent=1)
-    # A real-looking clock: Windows' localtime() rejects timestamps near the epoch
-    # (OSError 22 in quota.day_start), which a running server never sees.
-    t = [1_700_000_000.0]
-    qm = QuotaManager(Store(":memory:"), clock=lambda: t[0])
-    a = cfg.accounts["alice"]
-    l1 = qm.acquire(a)
-    with pytest.raises(QuotaDenied, match="same time"):
-        qm.acquire(a)
-    l1.release()
-    l1.release()  # idempotent
-    qm.acquire(a).release()
-    with pytest.raises(QuotaDenied) as e:
-        qm.acquire(a)
-    assert e.value.code == "rate_limit_exceeded"
-    t[0] += 61
-    qm.acquire(a).release()
-
-
-def test_quota_disabled_account():
-    cfg = parse_config({"accounts": {"x": {"password_hash": "h", "disabled": True}}})
-    with pytest.raises(QuotaDenied) as e:
-        QuotaManager(Store(":memory:")).acquire(cfg.accounts["x"])
-    assert e.value.code == "account_disabled"
-
-
-def test_quota_usage_and_headers():
-    cfg = make_cfg(requests_per_minute=10)
+def test_disabled_key_and_reset_usage():
     s = Store(":memory:")
-    s.record_usage(UsageEvent("alice", "chat.completions", "m", "b", 30, 10))
-    qm = QuotaManager(s)
-    info = qm.usage(cfg.accounts["alice"])
-    assert info["tokens_today"] == 40 and info["remaining"]["tokens_today"] == 60
-    h = qm.headers(cfg.accounts["alice"])
-    assert h["x-ratelimit-remaining-tokens"] == "60"
+    qm = QuotaManager(s, make_cfg(requests_per_window=1), clock=lambda: T0)
+    _, key = s.create_api_key(name="a", disabled=True)
+    with pytest.raises(QuotaDenied) as e:
+        qm.acquire(key)
+    assert (e.value.code, e.value.status) == ("key_disabled", 403)
+    s.update_api_key(key.id, {"disabled": False})
+    key = s.get_api_key(key.id)
+    s.record_usage(UsageEvent(key.id, "chat.completions", "m", "b", 1, 1, key_id=key.id, ts=T0 - 5))
+    with pytest.raises(QuotaDenied):
+        qm.acquire(key)
+    s.update_api_key(key.id, {"usage_reset_at": T0 - 1})
+    qm.acquire(s.get_api_key(key.id)).release()  # the window starts at the reset
+
+
+def test_quota_headers():
+    s = Store(":memory:")
+    qm = QuotaManager(s, make_cfg(requests_per_minute=10, input_tokens_per_window=100),
+                      clock=lambda: T0)
+    _, key = s.create_api_key(name="a")
+    s.record_usage(UsageEvent(key.id, "chat.completions", "m", "b", 30, 10, key_id=key.id, ts=T0))
+    h = qm.headers(key)
     assert h["x-ratelimit-limit-requests"] == "10"
+    assert h["x-ratelimit-remaining-tokens"] == "70"
 
 
-def test_day_start_is_midnight():
-    ds = day_start()
-    assert ds <= time.time() < ds + 86400 + 3600
+def test_queue_tier_and_custom_limits_parsing():
+    assert [queue_tier(p) for p in (1, 2, 3, 4, 5)] == ["vip3", "vip2", "vip1", "normal", "guest"]
+    assert custom_limits(None) is None
+    assert custom_limits({"requests_per_minute": 5}) == {"requests_per_minute": 5}
+    with pytest.raises(Exception):
+        custom_limits({"bogus": 1})

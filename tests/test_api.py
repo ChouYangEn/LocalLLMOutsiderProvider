@@ -22,12 +22,11 @@ FAST_HASH = security.hash_password("pw", n=2**4)
 OLLAMA = {"name": "ollama", "type": "ollama", "base_url": "http://ollama.test:11434"}
 VLLM = {"name": "vllm", "type": "vllm", "base_url": "http://vllm.test:8000/v1",
         "api_key": "upstream-secret"}
-ACCOUNTS = {
-    "alice": {"password_hash": FAST_HASH},
-    "bob": {"password_hash": FAST_HASH, "models": ["qwen3.5:9b"]},
-    "carol": {"password_hash": FAST_HASH, "disabled": True},
-    "root": {"password_hash": FAST_HASH, "role": "admin"},
-}
+USERS = ("alice", "bob", "carol", "root")  # one API key each; carol's key is disabled
+# Old per-account quota names -> the per-key limit fields of the default tier.
+LIMIT_NAMES = {"requests_per_minute": "requests_per_minute", "max_concurrent": "max_concurrent",
+               "max_tokens_per_request": "max_output_tokens",
+               "input_tokens": "input_tokens_per_window"}
 ALIASES = {"fast": "qwen3.5:9b", "big": "vllm/Qwen/Qwen2.5-7B-Instruct"}
 CHAT = {"model": "qwen3.5:9b", "messages": [{"role": "user", "content": "Say hello please"}]}
 
@@ -51,6 +50,9 @@ class Api:
     def usage(self) -> list[dict]:
         return self.state.store.recent_usage(None)
 
+    def key(self, user: str = "alice"):
+        return self.state.store.find_api_key(self.keys[user])
+
 
 def build_app(state) -> FastAPI:
     @asynccontextmanager
@@ -63,12 +65,15 @@ def build_app(state) -> FastAPI:
     return app
 
 
-def make_state(net, *, backends=None, accounts=None, quota=None, aliases=None, server=None):
+def make_state(net, *, backends=None, quota=None, aliases=None, server=None):
+    tier = {"requests_per_minute": 0, "max_concurrent": 0, "input_tokens_per_window": 0,
+            "output_tokens_per_window": 0}
+    tier.update({LIMIT_NAMES[k]: v for k, v in (quota or {}).items()})
     cfg = parse_config({
-        "server": server or {},
+        "server": {"local_keyless": False, **(server or {})},
+        "admin": {"password_hash": FAST_HASH},
         "backends": backends if backends is not None else [OLLAMA, VLLM],
-        "accounts": accounts or ACCOUNTS,
-        "default_quota": quota or {},
+        "limits": {"tiers": {"standard": tier}},
         "model_aliases": ALIASES if aliases is None else aliases,
     })
     return build_state(cfg, store=Store(":memory:"), transport=net.transport)
@@ -97,7 +102,7 @@ def make_api(new_state, fake_net):
         client = TestClient(build_app(state))
         client.__enter__()
         opened.append(client)
-        keys = {u: state.store.create_api_key(u, "test")[0] for u in state.config.accounts}
+        keys = {u: state.store.create_api_key(name=u, disabled=(u == "carol"))[0] for u in USERS}
         return Api(state, client, keys, fake_net)
 
     yield factory
@@ -132,7 +137,7 @@ def assert_openai_error(resp, status: int, code: str | None = None):
 
 
 # ------------------------------------------------------------------ models
-def test_models_list_filtered_by_account(api):
+def test_models_list(api):
     resp = api.get("/v1/models")
     assert resp.status_code == 200
     body = resp.json()
@@ -142,9 +147,6 @@ def test_models_list_filtered_by_account(api):
     first = body["data"][0]
     assert first["object"] == "model" and isinstance(first["created"], int)
     assert first["owned_by"] == "ollama" and first["context_length"] == 8192
-
-    bob = [m["id"] for m in api.get("/v1/models", user="bob").json()["data"]]
-    assert bob == ["qwen3.5:9b", "fast"]  # "big" points at a model bob may not use
 
 
 def test_models_list_skips_unreachable_backend(api, fake_net):
@@ -158,7 +160,6 @@ def test_retrieve_model(api):
     assert api.get("/v1/models/Qwen/Qwen2.5-7B-Instruct").json()["owned_by"] == "vllm"
     assert api.get("/v1/models/fast").json()["id"] == "fast"
     assert api.get("/v1/models/ollama/llama3").json()["id"] == "ollama/llama3"
-    assert_openai_error(api.get("/v1/models/llama3:latest", user="bob"), 404, "model_not_found")
     assert_openai_error(api.get("/v1/models/nope"), 404, "model_not_found")
 
 
@@ -168,10 +169,9 @@ def test_auth_errors_are_openai_shaped(api):
     assert "Authorization: Bearer" in err["message"]
     assert_openai_error(api.client.get("/v1/models", headers={"Authorization": "Bearer sk-llop-bogus"}),
                         401, "invalid_api_key")
-    key_id = api.state.store.list_api_keys("alice")[0].id
-    api.state.store.revoke_api_key(key_id)
-    assert_openai_error(api.chat(), 401, "invalid_api_key")
-    assert_openai_error(api.get("/v1/models", user="carol"), 403, "account_disabled")
+    api.state.store.revoke_api_key(api.key().id)
+    assert_openai_error(api.chat(), 401, "key_revoked")
+    assert_openai_error(api.get("/v1/models", user="carol"), 403, "key_disabled")
     assert api.usage() == []
 
 
@@ -193,8 +193,8 @@ def test_chat_non_stream_records_backend_usage(api, fake_net):
     assert "max_tokens" not in fake_net.ollama.last  # no cap configured
 
     [row] = api.usage()
-    key_id = api.state.store.list_api_keys("alice")[0].id
-    assert row["username"] == "alice" and row["key_id"] == key_id
+    key_id = api.key().id
+    assert row["username"] == key_id and row["key_id"] == key_id
     assert (row["endpoint"], row["model"], row["backend"]) == ("chat.completions", "fast", "ollama")
     assert (row["prompt_tokens"], row["completion_tokens"], row["total_tokens"]) == (11, 2, 13)
     assert (row["usage_source"], row["status"], row["stream"]) == ("backend", "ok", 0)
@@ -220,12 +220,12 @@ def test_non_stream_estimates_usage_when_backend_reports_none(api, fake_net):
 
 
 def test_ratelimit_headers_on_success(make_api):
-    api = make_api(quota={"requests_per_minute": 10, "tokens_per_day": 1000})
+    api = make_api(quota={"requests_per_minute": 10, "input_tokens": 1000})
     resp = api.chat()
     assert resp.headers["x-ratelimit-limit-requests"] == "10"
     assert resp.headers["x-ratelimit-remaining-requests"] == "9"
     assert resp.headers["x-ratelimit-limit-tokens"] == "1000"
-    assert resp.headers["x-ratelimit-remaining-tokens"] == str(1000 - 13)
+    assert resp.headers["x-ratelimit-remaining-tokens"] == str(1000 - 11)  # input tokens
 
 
 # ------------------------------------------------------------------ quota
@@ -243,27 +243,20 @@ def test_max_tokens_clamped_to_quota(make_api, fake_net):
     ]
 
 
-def test_max_tokens_clamped_to_remaining_daily_tokens(make_api, fake_net):
-    api = make_api(quota={"tokens_per_day": 1000})
-    api.state.store.record_usage(UsageEvent("alice", "chat.completions", "m", "ollama",
-                                            prompt_tokens=900, completion_tokens=60))
-    assert api.chat(max_tokens=500).status_code == 200
-    assert fake_net.ollama.last["max_tokens"] == 40
-
-
 def test_invalid_max_tokens_rejected(api):
     assert_openai_error(api.chat(max_tokens="9999"), 400)
     assert_openai_error(api.chat(max_tokens=1.5), 400)
     assert api.usage() == []
 
 
-def test_quota_exhausted_returns_429_insufficient_quota(make_api):
-    api = make_api(quota={"tokens_per_day": 100})
-    api.state.store.record_usage(UsageEvent("alice", "chat.completions", "m", "ollama",
-                                            prompt_tokens=100, completion_tokens=50))
+def test_token_limit_returns_429_tokens_limit_exceeded(make_api):
+    api = make_api(quota={"input_tokens": 100})
+    kid = api.key().id
+    api.state.store.record_usage(UsageEvent(kid, "chat.completions", "m", "ollama",
+                                            prompt_tokens=100, completion_tokens=50, key_id=kid))
     resp = api.chat()
-    err = assert_openai_error(resp, 429, "insufficient_quota")
-    assert err["type"] == "insufficient_quota"
+    err = assert_openai_error(resp, 429, "tokens_limit_exceeded")
+    assert err["type"] == "rate_limit_error"
     assert int(resp.headers["Retry-After"]) > 0
     assert "x-request-id" in resp.headers
     assert len(api.usage()) == 1  # the denied request is not recorded
@@ -280,26 +273,10 @@ def test_rpm_limit_returns_429_rate_limit_exceeded(make_api):
 
 
 def test_concurrency_lease_released_after_requests(api):
-    for _ in range(3):  # max_concurrent defaults to 2
+    for _ in range(3):
         assert api.chat().status_code == 200
         assert api.chat(stream=True).status_code == 200
-    assert api.state.quota.usage(api.state.config.accounts["alice"])["in_flight"] == 0
-
-
-# ------------------------------------------------------------------ permissions / routing errors
-def test_model_not_allowed_returns_403(api):
-    assert_openai_error(api.chat(user="bob", model="llama3"), 403, "model_not_allowed")
-    assert_openai_error(api.chat(user="bob", model="big"), 403, "model_not_allowed")
-    assert api.chat(user="bob", model="fast").status_code == 200
-    assert api.chat(user="bob", model="ollama/qwen3.5:9b").status_code == 200
-
-
-def test_permissions_follow_config_reload(api):
-    assert api.chat(user="bob", model="llama3").status_code == 403
-    cfg = api.state.config
-    cfg.accounts["bob"].models = ["*"]
-    api.state.holder.set(cfg)
-    assert api.chat(user="bob", model="llama3").status_code == 200
+    assert api.state.quota.status(api.key())["running"] == 0
 
 
 def test_unknown_model_returns_404(api):
@@ -468,15 +445,15 @@ def test_embeddings(api, fake_net):
 
 
 def test_me(make_api):
-    api = make_api(quota={"tokens_per_day": 500})
+    api = make_api(quota={"input_tokens": 500})
     api.chat()
     resp = api.get("/v1/me")
     assert resp.status_code == 200
     me = resp.json()
-    assert me["username"] == "alice" and me["role"] == "user" and me["models"] == ["*"]
-    assert me["quota"]["tokens_today"] == 13
-    assert me["quota"]["limits"]["tokens_per_day"] == 500
-    key = api.state.store.list_api_keys("alice")[0]
+    assert me["object"] == "key" and me["admin"] is False
+    assert me["quota"]["usage"]["input_tokens"] == {"used": 11, "limit": 500, "remaining": 489}
+    assert me["quota"]["limits"]["input_tokens_per_window"] == 500
+    key = api.key()
     assert me["key"]["id"] == key.id and me["key"]["display"] == key.display
     assert api.keys["alice"] not in resp.text
 
@@ -484,18 +461,18 @@ def test_me(make_api):
 # ------------------------------------------------------------------ forward() directly
 def test_forward_for_playground_without_key(new_state):
     state = new_state()
-    account = state.config.accounts["alice"]
+    _, key = state.store.create_api_key(name="alice")
 
     async def go():
-        resp = await forward(state, "chat.completions", dict(CHAT), account=account, key_id=None)
+        resp = await forward(state, "chat.completions", dict(CHAT))
         await state.router.aclose()
         return resp
 
     resp = asyncio.run(go())
     assert resp.status_code == 200
     assert json.loads(resp.body)["model"] == "qwen3.5:9b"
-    [row] = state.store.recent_usage("alice")
-    assert row["key_id"] is None and row["client_ip"] == ""
+    [row] = state.store.recent_usage(None)
+    assert row["key_id"] is None and row["username"] == "local" and row["client_ip"] == ""
 
 
 def test_forward_does_not_mutate_caller_body(new_state):
@@ -505,32 +482,11 @@ def test_forward_does_not_mutate_caller_body(new_state):
 
     async def go():
         resp = await forward(state, "chat.completions", body,
-                             account=state.config.accounts["alice"], key_id=None)
+                             key=None)
         await drive(resp)
 
     asyncio.run(go())
     assert json.dumps(body, sort_keys=True) == snapshot
-
-
-def test_backend_semaphore_limits_concurrency(new_state, fake_net):
-    state = new_state(backends=[{**OLLAMA, "max_concurrency": 1}],
-                       quota={"max_concurrent": 10})
-    fake_net.ollama.first_delay = 0.05
-    account = state.config.accounts["alice"]
-
-    async def one(stream: bool):
-        resp = await forward(state, "chat.completions", {**CHAT, "stream": stream},
-                             account=account, key_id=None)
-        if stream:
-            await drive(resp)
-        return resp.status_code
-
-    async def go():
-        return await asyncio.gather(one(False), one(True), one(False), one(True))
-
-    assert asyncio.run(go()) == [200] * 4
-    assert fake_net.ollama.max_active == 1
-    assert state.router.adapter("ollama").active == 0
 
 
 # ------------------------------------------------------------------ client disconnects
@@ -563,11 +519,11 @@ def test_stream_client_disconnect_is_recorded_and_cleaned_up(new_state, fake_net
     state = new_state()
     fake_net.ollama.delay = 0.2
     fake_net.ollama.reply = "one two three four five six"
-    account = state.config.accounts["alice"]
+    _, key = state.store.create_api_key(name="alice")
 
     async def go():
         resp = await forward(state, "chat.completions", {**CHAT, "stream": True},
-                             account=account, key_id="key_x")
+                             key=key)
         if mode == "send_fails":
             with pytest.raises(ClientDisconnect):
                 await drive(resp, fail_after=1)
@@ -578,21 +534,21 @@ def test_stream_client_disconnect_is_recorded_and_cleaned_up(new_state, fake_net
     started = time.monotonic()
     asyncio.run(go())
     assert time.monotonic() - started < 1.0  # did not wait for the whole upstream stream
-    [row] = state.store.recent_usage("alice")
+    [row] = state.store.recent_usage(key_id=key.id)
     assert row["status"] == "cancelled" and row["stream"] == 1
     assert row["usage_source"] == "estimate" and row["completion_tokens"] >= 1
-    assert state.quota.usage(account)["in_flight"] == 0
+    assert state.quota.status(key)["running"] == 0
     assert state.router.adapter("ollama").active == 0
     assert fake_net.ollama.active == 0  # upstream stream was closed
 
 
 def test_streaming_response_never_sent_still_cleans_up(new_state):
     state = new_state()
-    account = state.config.accounts["alice"]
+    _, key = state.store.create_api_key(name="alice")
 
     async def go():
         resp = await forward(state, "chat.completions", {**CHAT, "stream": True},
-                             account=account, key_id=None)
+                             key=key)
 
         async def send(message):
             raise OSError("gone before headers")
@@ -604,7 +560,7 @@ def test_streaming_response_never_sent_still_cleans_up(new_state):
             await resp({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send)
 
     asyncio.run(go())
-    [row] = state.store.recent_usage("alice")
+    [row] = state.store.recent_usage(key_id=key.id)
     assert row["status"] == "cancelled" and row["total_tokens"] == 0
-    assert state.quota.usage(account)["in_flight"] == 0
+    assert state.quota.status(key)["running"] == 0
     assert state.router.adapter("ollama").active == 0

@@ -40,6 +40,16 @@ PREFIX = "/admin/api"
 MAX_JSON = 256 * 1024
 CSRF_HEADER = "x-csrf-token"
 DAY = 86400
+# Sent with the admin page and its static files (clickjacking, inline script, referrer).
+PAGE_HEADERS = {
+    "Content-Security-Policy": ("default-src 'self'; script-src 'self'; "
+                                "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                                "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
+                                "form-action 'self'"),
+    "X-Frame-Options": "DENY",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+}
 
 
 class AdminError(Exception):
@@ -77,6 +87,18 @@ class AdminRoute(APIRoute):
 
 
 # --------------------------------------------------------------------------- helpers
+def _sig_key_id(sig_public_key: str | None) -> str | None:
+    """The client's sig_key_id (what ``llmop client keygen`` prints) for a key."""
+    if not sig_public_key:
+        return None
+    try:
+        from llmop import crypto
+        from llmop.protocol import b64u_decode
+        return crypto.signing_key_id(b64u_decode(sig_public_key))
+    except Exception:
+        return None
+
+
 async def read_json(request: Request) -> dict:
     ctype = request.headers.get("content-type", "").split(";")[0].strip().lower()
     if ctype != "application/json":
@@ -88,7 +110,7 @@ async def read_json(request: Request) -> dict:
         return {}
     try:
         data = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         raise bad("The body is not valid JSON.", code="invalid_json") from None
     if not isinstance(data, dict):
         raise bad("The body must be a JSON object.", code="invalid_json")
@@ -217,6 +239,7 @@ def build_admin_router(state: AppState) -> APIRouter:
             "limits": state.quota.limits(key).as_dict(),
             "encryption": key.encryption,
             "sig_public_key": key.sig_public_key,
+            "sig_key_id": _sig_key_id(key.sig_public_key),
             "created_at": key.created_at,
             "last_used_at": key.last_used_at,
             "expires_at": key.expires_at,
@@ -346,14 +369,14 @@ def build_admin_router(state: AppState) -> APIRouter:
         page = STATIC_DIR / "index.html"
         if not page.exists():
             return JSONResponse({"admin_api": PREFIX, "docs": "docs/ADMIN_API.md"})
-        return FileResponse(page, headers={"Cache-Control": "no-store"})
+        return FileResponse(page, headers={"Cache-Control": "no-store", **PAGE_HEADERS})
 
     @router.get("/static/{name:path}", include_in_schema=False)
     async def static(name: str) -> Response:
         path = (STATIC_DIR / name).resolve()
         if STATIC_DIR.resolve() not in path.parents or not path.is_file():
             raise AdminError(404, "not_found", "No such file.")
-        return FileResponse(path, headers={"Cache-Control": "no-cache"})
+        return FileResponse(path, headers={"Cache-Control": "no-cache", **PAGE_HEADERS})
 
     # ------------------------------------------------------------ auth
     @router.get(PREFIX + "/session")
@@ -810,10 +833,12 @@ def build_admin_router(state: AppState) -> APIRouter:
         return {"id": w.id, "name": w.name, "created_at": w.created_at,
                 "last_seen_at": w.last_seen_at, "revoked_at": w.revoked_at,
                 "registered": w.reg_expires_at is None,
+                "reg_expires_at": w.reg_expires_at,
                 "online": conn is not None,
                 "models": list(conn.models) if conn is not None else
                 state.store.worker_models(w.id),
-                "key_ids": [k["key_id"] for k in state.store.worker_keys(w.id)]}
+                "keys": [{"key_id": k["key_id"], "public_key": k.get("public_key")}
+                         for k in state.store.worker_keys(w.id)]}
 
     @router.get(PREFIX + "/workers")
     async def workers(request: Request) -> Response:

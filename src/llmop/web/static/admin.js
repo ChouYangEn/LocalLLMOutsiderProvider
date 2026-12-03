@@ -1,9 +1,18 @@
 // Minimal placeholder admin page; see docs/ADMIN_API.md for the API it uses.
+// Every string from the server goes through textContent (no HTML sinks).
 "use strict";
 let csrf = null;
 const $ = (id) => document.getElementById(id);
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
-const num = (n) => (n == null ? "-" : Number(n).toLocaleString());
+const num = (n) => (n == null || n === 0 ? "-" : Number(n).toLocaleString());
+
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === "onclick") el.onclick = v; else if (k === "class") el.className = v; else el.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) if (kid != null) el.append(kid instanceof Node ? kid : String(kid));
+  return el;
+}
 
 async function api(method, path, body) {
   const opts = {method, headers: {}, credentials: "same-origin"};
@@ -23,32 +32,43 @@ async function boot() {
   if (s.logged_in) refresh();
 }
 
+function act(promise) { promise.then(refresh, show); }
+
 async function refresh() {
   try {
     const [st, keys, tiers, dash] = await Promise.all([
       api("GET", "/status"), api("GET", "/keys"), api("GET", "/tiers"), api("GET", "/dashboard")]);
-    const t = st.tunnel;
-    $("status").innerHTML =
-      `<p>Local API: <code>${esc(st.local.v1_url)}</code> (${st.local.keyless ? "API key optional" : "API key required"})</p>` +
-      `<p>Tunnel: <b>${esc(t.status)}</b> ${t.v1_url ? `<code>${esc(t.v1_url)}</code>` : ""} ` +
-      `<button id="tun">${t.enabled ? "Switch off" : "Switch on"}</button> ` +
-      `${t.last_error ? `<span class="err">${esc(t.last_error)}</span>` : ""}</p>` +
-      `<p>Backend: ${esc(st.backend.type)} ${esc(st.backend.base_url)} model <b>${esc(st.backend.model || "-")}</b> ` +
-      `<span class="${st.backend.ok ? "ok" : "err"}">${st.backend.ok ? "OK" : esc(st.backend.error || "")}</span></p>`;
-    $("tun").onclick = () => api("POST", "/tunnel", {enabled: !t.enabled}).then(refresh, show);
-    $("nk-tier").innerHTML = Object.keys(tiers.tiers).map((n) =>
-      `<option ${n === tiers.default_tier ? "selected" : ""}>${esc(n)}</option>`).join("");
-    $("keys").innerHTML = keys.keys.map((k) => {
+    const t = st.tunnel, b = st.backend;
+    $("status").replaceChildren(
+      h("p", {}, "Local API: ", h("code", {}, st.local.v1_url),
+        st.local.keyless ? " (API key optional)" : " (API key required)"),
+      h("p", {}, "Tunnel: ", h("b", {}, t.status), " ", t.v1_url ? h("code", {}, t.v1_url) : "", " ",
+        h("button", {onclick: () => act(api("POST", "/tunnel", {enabled: !t.enabled}))},
+          t.enabled ? "Switch off" : "Switch on"), " ",
+        t.last_error ? h("span", {class: "err"}, t.last_error) : ""),
+      h("p", {}, `Backend: ${b.type} ${b.base_url} model `, h("b", {}, b.model || "-"), " ",
+        h("span", {class: b.ok ? "ok" : "err"}, b.ok ? "OK" : (b.error || ""))));
+    $("nk-tier").replaceChildren(...Object.keys(tiers.tiers).map((n) => {
+      const o = h("option", {}, n); o.selected = n === tiers.default_tier; return o;
+    }));
+    $("keys").replaceChildren(...keys.keys.map((k) => {
       const u = k.quota && k.quota.usage, cd = k.quota && k.quota.cooldown;
-      return `<tr><td>${esc(k.name)}<div class="muted">${esc(k.note)}</div></td><td><code>${esc(k.display)}</code></td>` +
-        `<td>${esc(k.effective_tier)}${k.custom_limits ? "*" : ""}</td><td>${esc(k.state)}</td>` +
-        `<td>${u ? `${num(u.input_tokens.used)} / ${num(u.input_tokens.limit || null)}<br>${num(u.output_tokens.used)} / ${num(u.output_tokens.limit || null)}` : "-"}</td>` +
-        `<td>${cd && cd.active ? `${esc(cd.reason)} ${cd.retry_after}s` : "-"}</td>` +
-        `<td><button data-act="toggle" data-id="${k.id}" data-on="${k.enabled}">${k.enabled ? "Disable" : "Enable"}</button> ` +
-        `<button data-act="revoke" data-id="${k.id}">Revoke</button></td></tr>`;
-    }).join("");
-    $("dash").innerHTML = ["window", "24h", "7d", "all"].map((s) =>
-      `${s}: ${num(dash.totals[s].requests)} requests, ${num(dash.totals[s].input)} in / ${num(dash.totals[s].output)} out`).join("<br>");
+      return h("tr", {},
+        h("td", {}, k.name, h("div", {class: "muted"}, k.note)),
+        h("td", {}, h("code", {}, k.display)),
+        h("td", {}, k.effective_tier + (k.custom_limits ? "*" : "")),
+        h("td", {}, k.state),
+        h("td", {}, u ? `${num(u.input_tokens.used)} / ${num(u.input_tokens.limit)}` : "-", h("br"),
+          u ? `${num(u.output_tokens.used)} / ${num(u.output_tokens.limit)}` : ""),
+        h("td", {}, cd && cd.active ? `${cd.reason} ${cd.retry_after}s` : "-"),
+        h("td", {},
+          h("button", {onclick: () => act(api("PATCH", "/keys/" + k.id, {enabled: !k.enabled}))},
+            k.enabled ? "Disable" : "Enable"), " ",
+          h("button", {onclick: () => confirm("Revoke this key?") && act(api("DELETE", "/keys/" + k.id))},
+            "Revoke")));
+    }));
+    $("dash").replaceChildren(...["window", "24h", "7d", "all"].map((s) => h("div", {},
+      `${s}: ${num(dash.totals[s].requests)} requests, ${num(dash.totals[s].input)} in / ${num(dash.totals[s].output)} out`)));
   } catch (e) { show(e); }
 }
 
@@ -64,15 +84,7 @@ $("new-key").onsubmit = async (ev) => {
   ev.preventDefault();
   try {
     const r = await api("POST", "/keys", {name: $("nk-name").value, tier: $("nk-tier").value, note: $("nk-note").value});
-    $("new-secret").innerHTML = `New key (shown once): <code>${esc(r.secret)}</code>`;
-    refresh();
-  } catch (e) { show(e); }
-};
-$("keys").onclick = async (ev) => {
-  const b = ev.target.closest("button"); if (!b) return;
-  try {
-    if (b.dataset.act === "revoke" && confirm("Revoke this key?")) await api("DELETE", "/keys/" + b.dataset.id);
-    if (b.dataset.act === "toggle") await api("PATCH", "/keys/" + b.dataset.id, {enabled: b.dataset.on !== "true"});
+    $("new-secret").replaceChildren("New key (shown once): ", h("code", {}, r.secret));
     refresh();
   } catch (e) { show(e); }
 };

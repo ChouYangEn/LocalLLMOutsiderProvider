@@ -105,48 +105,53 @@ def cfg_with(**raw):
 # ------------------------------------------------------------------ old files still load
 def test_old_example_still_loads_with_defaults():
     cfg = parse_config(yaml.safe_load(OLD_EXAMPLE))
-    assert cfg.accounts["admin"].is_admin
-    assert cfg.accounts["admin"].quota.tokens_per_day == 0
     assert cfg.tunnel.mode == "quick" and cfg.tunnel.enabled is False
     assert cfg.roles == ["gateway"]
     assert cfg.model == ""
-    assert cfg.usage.window_seconds == 5400
     assert cfg.queue.slots == 6
-    assert (cfg.listeners.local, cfg.listeners.public_ui, cfg.listeners.public_api) == (8781, 8780, 8782)
-    assert cfg.tunnels.ui == TunnelSettings() and cfg.tunnels.api == TunnelSettings()
-    assert cfg.tiers == default_tiers()
-    assert cfg.accounts["admin"].tier == "normal"
-    assert cfg.accounts["admin"].max_api_keys == 1
-    assert cfg.local_account == "admin"
+    assert (cfg.listeners.local, cfg.listeners.public) == (8781, 8782)
+    assert cfg.limits.tiers == default_tiers()
+    # The old accounts / default_quota are ignored with one warning; the admin hash is
+    # picked up from the old admin account so the owner can still log in.
+    assert len(cfg.warnings) == 1 and "accounts" in cfg.warnings[0]
+    assert cfg.admin.password_hash == "REPLACE_ME_run_llmop_hash-password"
+
+
+def test_v02_config_still_loads():
+    cfg = parse_config({
+        "accounts": {"root": acc(role="admin"), "alice": acc(tier="vip1")},
+        "local_account": "root",
+        "usage": {"window_seconds": 5400},
+        "tiers": {"normal": {"bucket": 1}},
+        "listeners": {"local": 9001, "public_ui": 9002, "public_api": 9003},
+        "tunnels": {"ui": {"enabled": True}, "api": {"enabled": True, "mode": "quick"}},
+    })
+    assert (cfg.listeners.local, cfg.listeners.public) == (9001, 9003)
+    assert cfg.tunnel.enabled is True  # tunnels.api became the tunnel
+    assert cfg.admin.password_hash == HASH  # from the first admin account
+    assert cfg.limits.tiers == default_tiers()  # the v0.2 "tiers" are not per-key tiers
 
 
 def test_empty_config_has_every_default():
     cfg = parse_config({})
-    assert cfg.roles == ["gateway"] and cfg.model == "" and cfg.local_account == ""
-    u = cfg.usage
-    assert (u.window_seconds, u.recover_at, u.debt_floor, u.low_mode) == (5400, 0.25, 0.25, "wait")
-    assert (u.week_reset.weekday, u.week_reset.time, u.week_reset.timezone) == ("sun", "04:00", "local")
+    assert cfg.roles == ["gateway"] and cfg.model == "" and cfg.warnings == []
     q = cfg.queue
-    assert (q.slots, q.max_length, q.max_per_account, q.fair_share_every) == (6, 30, 2, 6)
-    assert q.max_wait_seconds == {"public": 60, "local": 600}
-    t = cfg.tiers
-    assert [t[n].priority for n in ("vip3", "vip2", "vip1", "normal", "guest")] == [1, 2, 3, 4, 5]
-    assert [t[n].max_concurrent for n in ("vip3", "vip2", "vip1", "normal", "guest")] == [3, 2, 2, 1, 1]
-    assert (t["vip3"].bucket, t["vip3"].weekly) == (0, 0)  # not limited
-    assert (t["vip1"].bucket, t["vip1"].weekly, t["vip1"].on_bucket_empty) == (240000, 3000000, "as_normal")
-    assert (t["normal"].bucket, t["normal"].weekly, t["normal"].on_bucket_empty) == (80000, 1000000, "low")
-    assert (t["guest"].bucket, t["guest"].budget, t["guest"].reset) == (20000, 50000, False)
+    assert (q.slots, q.max_length, q.max_per_account, q.fair_share_every) == (6, 30, 4, 6)
+    assert q.max_wait_seconds == {"public": 300, "local": 600}
+    lim = cfg.limits
+    assert (lim.window_hours, lim.default_tier) == (5.0, "standard")
+    assert list(lim.tiers) == ["light", "standard", "vip", "unlimited"]
+    assert [lim.tiers[n].priority for n in lim.tiers] == [4, 3, 2, 1]
+    assert cfg.server.local_keyless is True and cfg.admin.password_hash == ""
 
 
 def test_new_example_loads_and_matches_the_defaults():
     cfg = load_config(ROOT / "config.example.yaml")
-    assert cfg.accounts["admin"].tier == "vip3"
-    assert cfg.accounts["admin"].limits == default_tiers()["vip3"]
-    assert cfg.tiers == default_tiers()
+    assert cfg.limits == parse_config({}).limits
     assert cfg.queue == parse_config({}).queue
-    assert cfg.usage == parse_config({}).usage
     assert cfg.listeners == parse_config({}).listeners
-    assert cfg.local_account == "admin"
+    assert cfg.tunnel == TunnelSettings()
+    assert cfg.warnings == []
 
 
 # ------------------------------------------------------------------ roles / model
@@ -167,86 +172,28 @@ def test_model_loads_and_errors():
         cfg_with(model=["a", "b"])
 
 
-# ------------------------------------------------------------------ usage
-def test_usage_loads():
-    cfg = cfg_with(usage={"window_seconds": 3600, "recover_at": 0.5, "debt_floor": 0,
-                          "low_mode": "block",
-                          "week_reset": {"weekday": "mon", "time": "4:30", "timezone": "UTC"}})
-    u = cfg.usage
-    assert (u.window_seconds, u.recover_at, u.debt_floor, u.low_mode) == (3600, 0.5, 0.0, "block")
-    assert (u.week_reset.weekday, u.week_reset.time, u.week_reset.timezone) == ("mon", "04:30", "UTC")
-    # a partial week_reset keeps the other defaults
-    assert cfg_with(usage={"week_reset": {"weekday": "sat"}}).usage.week_reset.time == "04:00"
+# ------------------------------------------------------------------ limits
+def test_limits_load():
+    lim = cfg_with(limits={"window_hours": 2.5, "default_tier": "team",
+                           "tiers": {"team": {"requests_per_minute": 5, "priority": 2}}}).limits
+    assert lim.window_seconds == 9000 and lim.default_tier == "team"
+    assert lim.tiers["team"].requests_per_minute == 5 and lim.tiers["team"].input_tokens_per_window == 0
+    assert "standard" in lim.tiers  # the defaults stay
 
 
 @pytest.mark.parametrize("bad", [
-    {"window_seconds": 0},
-    {"window_seconds": "soon"},
-    {"recover_at": 1.5},
-    {"debt_floor": -0.1},
-    {"low_mode": "drop"},
-    {"week_reset": {"weekday": "sunday"}},
-    {"week_reset": {"time": "25:00"}},
-    {"week_reset": {"time": "4pm"}},
-    {"week_reset": {"timezone": "Mars/Base"}},
-    {"week_reset": {"day": "sun"}},
-    {"bucket": 1},
+    {"window_hours": -1},
+    {"window_hours": "x"},
+    {"default_tier": "nope"},
+    {"tiers": {"x": {"requests_per_minute": -1}}},
+    {"tiers": {"x": {"priority": 0}}},
+    {"tiers": {"x": "fast"}},
+    {"tiers": {"bad name!": {}}},
+    {"bogus": 1},
 ])
-def test_usage_errors(bad):
-    with pytest.raises(ConfigError, match="usage"):
-        cfg_with(usage=bad)
-
-
-# ------------------------------------------------------------------ tiers
-def test_tiers_partial_override_keeps_defaults():
-    cfg = cfg_with(tiers={"normal": {"bucket": 100000}, "guest": {"reset": True}})
-    assert cfg.tiers["normal"].bucket == 100000
-    assert cfg.tiers["normal"].weekly == 1000000 and cfg.tiers["normal"].priority == 4
-    assert cfg.tiers["guest"].reset is True
-    assert cfg.tiers["vip1"] == default_tiers()["vip1"]
-
-
-@pytest.mark.parametrize("bad", [
-    {"low": {"priority": 6}},
-    {"normal": {"bucket": -1}},
-    {"normal": {"priority": 0}},
-    {"normal": {"max_concurrent": "two"}},
-    {"guest": {"reset": "yes"}},
-    {"vip1": {"on_bucket_empty": "block"}},
-    {"normal": {"speed": 1}},
-    {"normal": [1, 2]},
-])
-def test_tiers_errors(bad):
-    with pytest.raises(ConfigError, match="tiers"):
-        cfg_with(tiers=bad)
-
-
-# ------------------------------------------------------------------ accounts
-def test_account_tier_and_overrides():
-    cfg = cfg_with(
-        tiers={"vip1": {"weekly": 4000000}},
-        accounts={"alice": acc(), "bob": acc(tier="vip1", bucket=300000),
-                  "carol": acc(tier="VIP2", max_api_keys=3)},
-    )
-    alice, bob, carol = cfg.accounts["alice"], cfg.accounts["bob"], cfg.accounts["carol"]
-    assert alice.tier == "normal" and alice.limits == cfg.tiers["normal"] and alice.max_api_keys == 1
-    assert bob.tier == "vip1" and bob.limits.bucket == 300000
-    assert bob.limits.weekly == 4000000  # from the tier, not overridden
-    assert cfg.tiers["vip1"].bucket == 240000  # the override is per account only
-    assert carol.tier == "vip2" and carol.max_api_keys == 3
-
-
-@pytest.mark.parametrize("entry, match", [
-    (acc(tier="low"), "tier"),
-    (acc(tier="guest"), "tier"),
-    (acc(bucket=-5), "bucket"),
-    (acc(max_api_keys=-1), "max_api_keys"),
-    (acc(max_api_keys="many"), "max_api_keys"),
-    (acc(colour="red"), "unknown keys"),
-])
-def test_account_errors(entry, match):
-    with pytest.raises(ConfigError, match=match):
-        cfg_with(accounts={"alice": entry})
+def test_limits_errors(bad):
+    with pytest.raises(ConfigError):
+        cfg_with(limits=bad)
 
 
 # ------------------------------------------------------------------ queue
@@ -273,16 +220,16 @@ def test_queue_errors(bad):
 
 # ------------------------------------------------------------------ listeners
 def test_listeners_load():
-    lst = cfg_with(listeners={"local": 9001, "public-ui": 9002, "public_api": 9003}).listeners
-    assert (lst.local, lst.public_ui, lst.public_api) == (9001, 9002, 9003)
-    assert cfg_with(listeners={"local": 9001}).listeners.public_api == 8782
+    lst = cfg_with(listeners={"local": 9001, "public": 9003}).listeners
+    assert (lst.local, lst.public) == (9001, 9003)
+    assert cfg_with(listeners={"local": 9001}).listeners.public == 8782
 
 
 @pytest.mark.parametrize("bad", [
     {"local": 0},
     {"local": 70000},
     {"local": "http"},
-    {"local": 8780},  # same port as public_ui
+    {"local": 8782},  # same port as public
     {"lan": 8783},
     [8781],
 ])
@@ -291,56 +238,35 @@ def test_listeners_errors(bad):
         cfg_with(listeners=bad)
 
 
-# ------------------------------------------------------------------ tunnels
-def test_tunnels_load(monkeypatch):
+# ------------------------------------------------------------------ tunnel
+def test_tunnel_loads(monkeypatch):
     monkeypatch.setenv("LLMOP_TEST_TUNNEL_TOKEN", "tok")
-    cfg = cfg_with(tunnels={"ui": {"enabled": True, "mode": "named", "token": "env:LLMOP_TEST_TUNNEL_TOKEN"},
-                            "api": {"enabled": True}})
-    assert cfg.tunnels.ui.mode == "named" and cfg.tunnels.ui.token == "tok"
-    assert cfg.tunnels.api.enabled is True and cfg.tunnels.api.mode == "quick"
-    assert cfg.tunnel == TunnelSettings()  # the v0.1 single tunnel is separate
-    assert cfg_with(tunnels={"api": {"mode": "off"}}).tunnels.ui == TunnelSettings()
+    cfg = cfg_with(tunnel={"enabled": True, "mode": "named", "token": "env:LLMOP_TEST_TUNNEL_TOKEN",
+                           "public_url": "https://llm.example.com/"})
+    assert cfg.tunnel.mode == "named" and cfg.tunnel.token == "tok"
+    assert cfg.tunnel.public_url.rstrip("/") == "https://llm.example.com"
 
 
-@pytest.mark.parametrize("bad", [
-    {"ui": {"mode": "fast"}},
-    {"api": {"port": 1}},
-    {"lan": {}},
-    {"ui": "quick"},
-])
-def test_tunnels_errors(bad):
-    with pytest.raises(ConfigError, match="tunnels"):
-        cfg_with(tunnels=bad)
-
-
-# ------------------------------------------------------------------ local_account
-def test_local_account_explicit_and_default():
-    accounts = {"alice": acc(), "root": acc(role="admin"), "boss": acc(role="admin")}
-    assert cfg_with(accounts=accounts).local_account == "root"  # first admin
-    assert cfg_with(accounts=accounts, local_account="alice").local_account == "alice"
-    assert cfg_with(accounts={"alice": acc()}).local_account == ""  # no admin: not set
-
-
-def test_local_account_must_exist():
-    with pytest.raises(ConfigError, match="local_account"):
-        cfg_with(accounts={"alice": acc()}, local_account="nobody")
+@pytest.mark.parametrize("bad", [{"mode": "fast"}, {"port": 1}, "quick"])
+def test_tunnel_errors(bad):
+    with pytest.raises(ConfigError, match="tunnel"):
+        cfg_with(tunnel=bad)
 
 
 # ------------------------------------------------------------------ configedit (copied from cli.py)
 def test_configedit_keeps_comments_and_validates(tmp_path):
     text = (ROOT / "config.example.yaml").read_text(encoding="utf-8")
-    entry = {"role": "user", "tier": "vip1", "password_hash": HASH}
-    new, kept = configedit.edit_config_text(
-        text,
-        lambda t: configedit._text_add_account(t, "dave", entry),
-        lambda raw: configedit._raw_add_account(raw, "dave", entry),
-    )
-    assert kept and "# Tiers." in new
+    new, kept = configedit.set_values(text, {("limits", "window_hours"): 3,
+                                             ("server", "local_keyless"): False,
+                                             ("model",): "qwen3.5:9b"})
+    assert kept and "# Per-key limits." in new
     path = tmp_path / "config.yaml"
-    cfg = configedit._validate_text(new, path)
-    assert cfg.accounts["dave"].tier == "vip1"
-    configedit._save_edit(path, new, kept)
-    assert load_config(path).accounts["dave"].limits.bucket == 240000
+    path.write_text(text, encoding="utf-8")
+    cfg = configedit.save_values(path, {("limits", "window_hours"): 3, ("model",): "m1"})
+    assert cfg.limits.window_hours == 3 and cfg.model == "m1"
+    again = load_config(path)
+    assert again.limits.window_hours == 3 and again.model == "m1"
+    assert "# Per-key limits." in path.read_text(encoding="utf-8")
 
 
 def test_configedit_errors_are_config_errors(tmp_path):
@@ -353,7 +279,7 @@ def test_configedit_errors_are_config_errors(tmp_path):
 def test_configedit_set_llm_backend_and_model_keep_comments(tmp_path):
     text = (ROOT / "config.example.yaml").read_text(encoding="utf-8")
     new, kept = configedit.set_llm_backend(text, "lmstudio", "http://localhost:1235", "qwen3.5-9b@q6_k")
-    assert kept and "# Tiers." in new and "model: qwen3.5-9b@q6_k" in new
+    assert kept and "# Per-key limits." in new and "model: qwen3.5-9b@q6_k" in new
     cfg = configedit._validate_text(new, tmp_path / "config.yaml")
     b = cfg.backends[0]
     assert (b.type, b.name, b.base_url, cfg.model) == ("lmstudio", "lmstudio", "http://localhost:1235",

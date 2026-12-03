@@ -30,7 +30,6 @@ from llmop.secure import api as secure_api
 from llmop.secure import build_secure_router
 from llmop.secure.hub import Hub
 from llmop.store import Store
-from llmop.usage import UsageManager
 
 DEFAULT_USAGE = (7, 11)
 PASSWORD_HASH = "scrypt$not-used-in-these-tests"
@@ -152,10 +151,9 @@ class Gateway:
                        **key_args) -> ApiClient:
         signing_key = crypto.generate_signing_key()
         sig = b64u_encode(crypto.public_raw(signing_key)) if signing else None
-        if guest:
-            secret, key = self.store.create_guest_key("訪客", sig_public_key=sig, **key_args)
-        else:
-            secret, key = self.store.create_api_key(username, "測試", sig_public_key=sig, **key_args)
+        key_args.setdefault("disabled", getattr(self, "keys_disabled", False))
+        secret, key = self.store.create_api_key("admin", "訪客" if guest else (username or "測試"),
+                                                sig_public_key=sig, **key_args)
         return ApiClient(api_key=secret, key_id=key.id, signing_key=signing_key)
 
     def ws_connect(self, path: str = "/worker/ws", **kwargs):
@@ -214,22 +212,19 @@ class Gateway:
         return [dict(r) for r in rows if key_id is None or r["key_id"] == key_id]
 
 
-def make_config(*, quota: dict | None = None, tier: str = "normal", queue: dict | None = None,
-                usage: dict | None = None, tiers: dict | None = None, disabled: bool = False):
-    raw: dict = {
-        # A 的舊版預設同時上限是 2；這裡關掉，讓排程器（T-3）負責同時與排隊。
-        "default_quota": {"max_concurrent": 0, **(quota or {})},
-        "accounts": {
-            "alice": {"password_hash": PASSWORD_HASH, "tier": tier, "disabled": disabled},
-            "bob": {"password_hash": PASSWORD_HASH, "tier": tier},
-        },
-    }
+def make_config(*, limits: dict | None = None, queue: dict | None = None,
+                window_hours: float | None = None):
+    """``limits``: the default tier's limits (``standard``), e.g. {"requests_per_window": 1}.
+    Without it the default tier is unlimited (so tests are not limited by accident)."""
+    raw: dict = {"admin": {"password_hash": PASSWORD_HASH},
+                 "limits": {"tiers": {"standard": {"requests_per_minute": 0, "max_concurrent": 0,
+                                                   "input_tokens_per_window": 0,
+                                                   "output_tokens_per_window": 0,
+                                                   **(limits or {})}}}}
+    if window_hours:
+        raw["limits"]["window_hours"] = window_hours
     if queue:
         raw["queue"] = queue
-    if usage:
-        raw["usage"] = usage
-    if tiers:
-        raw["tiers"] = tiers
     return parse_config(raw)
 
 
@@ -248,20 +243,19 @@ async def start_server(app: FastAPI) -> tuple[uvicorn.Server, asyncio.Task, int]
 @pytest.fixture
 async def make_gateway(tmp_path):
     """factory(**options) → Gateway。options：sync_wait_seconds、request_timeout_seconds、
-    scheduler（傳給 Scheduler 的參數）、tables（是否用用量表），其餘傳給 make_config。"""
+    scheduler（傳給 Scheduler 的參數）、disabled（新建的 key 預設停用），其餘傳給 make_config。"""
     started: list[tuple[uvicorn.Server, asyncio.Task, aiohttp.ClientSession, Store]] = []
 
     async def factory(*, sync_wait_seconds: float = 80, request_timeout_seconds: float = 1800,
-                      scheduler: dict | None = None, tables: bool = True, **cfg_args) -> Gateway:
+                      scheduler: dict | None = None, disabled: bool = False,
+                      **cfg_args) -> Gateway:
         cfg = make_config(**cfg_args)
         store = Store(tmp_path / f"llmop-{len(started)}.sqlite3")
-        clock = lambda: secure_api._now()  # noqa: E731  跟著 _now 的替身走（換日測試）
-        usage = UsageManager(store, cfg, clock=clock) if tables else None
+        clock = lambda: secure_api._now()  # noqa: E731  跟著 _now 的替身走（視窗測試）
         state = SimpleNamespace(
             store=store,
             config=cfg,
-            usage=usage,
-            quota=QuotaManager(store, clock=clock, tables=usage),
+            quota=QuotaManager(store, lambda: cfg, clock=clock),
             scheduler=Scheduler(**(scheduler or {})),
         )
         router = build_secure_router(state, sync_wait_seconds=sync_wait_seconds,
@@ -271,7 +265,10 @@ async def make_gateway(tmp_path):
         server, task, port = await start_server(app)
         http = aiohttp.ClientSession()
         started.append((server, task, http, store))
-        return Gateway(http=http, base=f"http://127.0.0.1:{port}", store=store, state=state, router=router)
+        gw = Gateway(http=http, base=f"http://127.0.0.1:{port}", store=store, state=state,
+                     router=router)
+        gw.keys_disabled = disabled  # type: ignore[attr-defined]
+        return gw
 
     yield factory
 

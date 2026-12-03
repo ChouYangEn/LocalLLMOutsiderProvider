@@ -84,7 +84,8 @@ def test_docker_config_example_is_valid():
     assert cfg.backends[0].base_url == "http://ollama:11434"
     assert "172.16.0.0/12" in cfg.server.trusted_proxies
     assert cfg.tunnel.enabled is False
-    assert cfg.accounts["admin"].password_hash.startswith("REPLACE_ME")
+    assert cfg.admin.password_hash.startswith("REPLACE_ME")
+    assert cfg.warnings == []
 
 
 def test_dockerfile_essentials():

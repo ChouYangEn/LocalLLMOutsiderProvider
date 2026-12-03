@@ -18,14 +18,9 @@ from llmop.config import parse_config
 from llmop.quota import QuotaManager
 from llmop.scheduler import Scheduler
 from llmop.store import Store
-from llmop.usage import UsageManager
 
 FAST_HASH = security.hash_password("pw", n=2**4)
 OLLAMA = {"name": "ollama", "type": "ollama", "base_url": "http://ollama.test:11434"}
-ACCOUNTS = {
-    "alice": {"password_hash": FAST_HASH},
-    "root": {"password_hash": FAST_HASH, "role": "admin"},
-}
 MODEL = "qwen3.5:9b"
 CHAT = {"model": "whatever-the-client-says",
         "messages": [{"role": "user", "content": "Say hello please"}]}
@@ -34,15 +29,12 @@ CHAT = {"model": "whatever-the-client-says",
 def make_state(net, *, backends=None, scheduler=None, **extra):
     cfg = parse_config({
         "backends": backends or [OLLAMA],
-        "accounts": ACCOUNTS,
+        "admin": {"password_hash": FAST_HASH},
         "model": MODEL,
-        "local_account": "root",
         **extra,
     })
     state = build_state(cfg, store=Store(":memory:"), transport=net.transport)
-    usage = UsageManager(state.store, state.holder)
-    state.usage = usage
-    state.quota = QuotaManager(state.store, tables=usage)
+    state.quota = QuotaManager(state.store, state.holder)
     state.scheduler = scheduler or Scheduler(slots=2)
     return state
 
@@ -124,9 +116,9 @@ def test_local_zone_needs_no_key_and_uses_local_account(st):
     resp = run(call(state, "local", "POST", "/v1/chat/completions", json_body=CHAT))
     assert resp.status_code == 200, resp.text
     [row] = state.store.recent_usage(None)
-    assert row["username"] == "root" and row["key_id"] is None
+    assert row["username"] == "local" and row["key_id"] is None
     me = run(call(state, "local", "GET", "/v1/me")).json()
-    assert me["username"] == "root" and me["key"] is None and me["zone"] == "local"
+    assert me["key"] is None and me["zone"] == "local"
 
 
 def test_local_zone_streams_by_default(st):
@@ -181,16 +173,12 @@ def test_public_zone_can_enable_streaming(st):
 
 # ------------------------------------------------------------------ queue
 def test_scheduler_replaces_backend_semaphore(st, fake_net):
-    state = st(backends=[{**OLLAMA, "max_concurrency": 1}],
-               accounts={**ACCOUNTS, "root": {"password_hash": FAST_HASH, "role": "admin",
-                                              "tier": "vip3"}})
+    state = st(backends=[{**OLLAMA, "max_concurrency": 1}])
     fake_net.ollama.first_delay = 0.1
-    account = state.config.accounts["root"]
 
     async def go():
         return await asyncio.gather(*(
-            forward(state, "chat.completions", dict(CHAT), account=account, key_id=None,
-                    zone="local") for _ in range(2)))
+            forward(state, "chat.completions", dict(CHAT), key=None, zone="local") for _ in range(2)))
 
     assert [r.status_code for r in run(go())] == [200, 200]
     assert fake_net.ollama.max_active == 2  # the scheduler's 2 slots, not max_concurrency=1
@@ -215,7 +203,7 @@ def test_queue_timeout_is_429_with_retry_after(st):
     assert "目前排第 1 位" in err["message"] and "queue position 1" in err["message"]
     assert int(resp.headers["Retry-After"]) >= 1
     assert state.store.recent_usage(None) == []  # never served: nothing recorded
-    assert state.quota.usage(state.config.accounts["alice"])["in_flight"] == 0
+    assert sum(state.quota._running.values()) == 0
 
 
 def test_queue_full_is_503_with_retry_after(st):
@@ -271,69 +259,53 @@ def test_streaming_request_gets_queue_comments(st, monkeypatch):
     monkeypatch.setattr(proxy, "QUEUE_NOTICE_SECONDS", 0.03)
     sched = Scheduler(slots=1)
     state = st(scheduler=sched)
-    account = state.config.accounts["alice"]
 
     async def go():
         cm = sched.slot("someone", "vip3", "local")
         await cm.__aenter__()
         resp = await forward(state, "chat.completions", {**CHAT, "stream": True},
-                             account=account, key_id=None, zone="local")
+                             key=None, zone="local")
         task = asyncio.create_task(drive(resp))
         await asyncio.sleep(0.15)
         await cm.__aexit__(None, None, None)
         return await task
 
     body = b"".join(run(go())).decode()
-    assert ": queue position=1 eta=" in body and "tier=normal" in body
+    assert ": queue position=1 eta=" in body and "tier=vip3" in body
     assert body.count(": queue") >= 2
     assert sse_data(body)[-1] == "[DONE]"
     [row] = state.store.recent_usage(None)
     assert row["status"] == "ok"
 
 
-# ------------------------------------------------------------------ usage, /v1/me
-def test_usage_tables_charged_after_request(st):
+# ------------------------------------------------------------------ /v1/me
+def test_me_reports_key_quota_and_queue(st):
     state = st()
-    key, _ = state.store.create_api_key("alice", "k")
-    run(call(state, "public", "POST", "/v1/chat/completions", key=key, json_body=CHAT))
-    status = state.usage.status(state.config.accounts["alice"])
-    assert status["weekly"]["used"] == 13
-    assert status["bucket"]["level"] == status["bucket"]["capacity"] - 13
-
-
-def test_me_reports_tier_status_tables_and_queue(st):
-    state = st()
-    key, _ = state.store.create_api_key("alice", "k")
+    key, _ = state.store.create_api_key("alice", "k", tier="light")
     run(call(state, "public", "POST", "/v1/chat/completions", key=key, json_body=CHAT))
     me = run(call(state, "public", "GET", "/v1/me", key=key)).json()
-    assert me["username"] == "alice" and me["tier"] == "normal" and me["status"] == "NORMAL"
-    assert me["usage"]["weekly"]["used"] == 13 and me["usage"]["bucket"]["capacity"] == 80000
+    assert me["zone"] == "public" and me["key"]["name"] == "k"
+    assert me["quota"]["tier"] == "light"
+    assert me["quota"]["usage"]["requests"]["used"] == 1
+    assert me["quota"]["usage"]["input_tokens"]["limit"] == 2_000_000
+    assert me["quota"]["cooldown"]["active"] is False
     assert me["queue"]["slots"] == 2 and me["queue"]["position"] is None
     assert me["models"] == [MODEL] and me["key"]["encryption"] == "optional"
 
 
-def test_guest_key_on_public_zone(st):
-    state = st()
-    plain, rec = state.store.create_guest_key("visitor", budget_tokens=1000)
-    resp = run(call(state, "public", "POST", "/v1/chat/completions", key=plain, json_body=CHAT))
-    assert resp.status_code == 200, resp.text
-    [row] = state.store.recent_usage(None)
-    assert row["username"] == f"guest:{rec.id}" and row["key_id"] == rec.id
-    me = run(call(state, "public", "GET", "/v1/me", key=plain)).json()
-    assert me["role"] == "guest" and me["tier"] == "guest"
-    assert me["usage"]["guest"]["used"] == 13
+def test_disabled_key_is_403_and_limit_is_429_with_retry_after(st):
+    state = st(limits={"tiers": {"standard": {"requests_per_window": 1}}})
+    key, rec = state.store.create_api_key("alice", "k")
+    ok = run(call(state, "public", "POST", "/v1/chat/completions", key=key, json_body=CHAT))
+    assert ok.status_code == 200
+    resp = run(call(state, "public", "POST", "/v1/chat/completions", key=key, json_body=CHAT))
+    assert resp.status_code == 429 and int(resp.headers["Retry-After"]) > 0
+    assert resp.json()["error"]["code"] == "rate_limit_exceeded"
+    state.store.update_api_key(rec.id, {"disabled": True})
+    resp = run(call(state, "public", "POST", "/v1/chat/completions", key=key, json_body=CHAT))
+    assert resp.status_code == 403 and resp.json()["error"]["code"] == "key_disabled"
 
 
-def test_exhausted_guest_key_is_401(st):
-    state = st()
-    plain, rec = state.store.create_guest_key("visitor", budget_tokens=10)
-    assert run(call(state, "public", "POST", "/v1/chat/completions", key=plain,
-                    json_body=CHAT)).status_code == 200
-    resp = run(call(state, "public", "POST", "/v1/chat/completions", key=plain, json_body=CHAT))
-    assert resp.status_code == 401 and resp.json()["error"]["code"] == "key_exhausted"
-
-
-# ------------------------------------------------------------------ body limit
 def test_body_limit_by_content_length(st):
     state = st()
     key, _ = state.store.create_api_key("alice", "k")
@@ -470,12 +442,11 @@ def test_too_many_waiting_per_account_is_429(st):
 def test_disconnect_while_queued_leaves_queue_without_usage(st):
     sched = Scheduler(slots=1)
     state = st(scheduler=sched)
-    account = state.config.accounts["alice"]
 
     async def go():
         async with sched.slot("someone", "vip3", "local"):
             resp = await forward(state, "chat.completions", {**CHAT, "stream": True},
-                                 account=account, key_id=None, zone="local")
+                                 key=None, zone="local")
             assert sched.waiting == 1
 
             async def send(message):
@@ -491,5 +462,4 @@ def test_disconnect_while_queued_leaves_queue_without_usage(st):
 
     run(go())
     assert state.store.recent_usage(None) == []
-    assert state.quota.usage(account)["in_flight"] == 0
-    assert state.usage.status(account)["weekly"]["used"] == 0
+    assert sum(state.quota._running.values()) == 0

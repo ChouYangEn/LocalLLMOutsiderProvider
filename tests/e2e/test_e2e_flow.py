@@ -70,14 +70,16 @@ async def test_full_path_through_each_backend(make_stack, kind, stream):
     other = "openai" if kind == "ollama" else "ollama"
     assert stack.backends[other].calls == []
 
-    # 閘道記下了這把金鑰的請求數與 worker 回報的 token 數；alice 在帳號網站看得到。
+    # The gateway recorded the key's request and the worker's token counts; the admin
+    # page shows them per key.
     prompt_tokens, completion_tokens = FAKE_USAGE[kind]
-    portal = await stack.portal.portal()
-    (key,) = portal["keys"]
+    (key,) = await stack.console.keys()
     assert key["id"] == stack.client.api_key_id
-    assert key["usage"]["all"] == {"requests": 1, "total": prompt_tokens + completion_tokens}
-    assert portal["status"]["weekly"]["used"] == prompt_tokens + completion_tokens
-    (row,) = stack.state.store.recent_usage("alice")
+    assert key["usage"]["all"] == {"requests": 1, "input": prompt_tokens, "output": completion_tokens,
+                                   "total": prompt_tokens + completion_tokens, "errors": 0}
+    assert key["quota"]["usage"]["input_tokens"]["used"] == prompt_tokens
+    assert key["quota"]["usage"]["output_tokens"]["used"] == completion_tokens
+    (row,) = stack.state.store.recent_usage(key_id=stack.client.api_key_id)
     assert row["key_id"] == stack.client.api_key_id
     assert (row["prompt_tokens"], row["completion_tokens"]) == FAKE_USAGE[kind]
 
@@ -134,7 +136,7 @@ async def test_worker_registration_and_reconnect_after_restart(make_stack):
 
 async def test_revoked_worker_is_cut_off_and_stops(make_stack):
     stack = await make_stack()
-    status, data = await stack.console.call("POST", f"/ui/api/admin/workers/{stack.worker_id}/revoke")
+    status, data = await stack.console.call("DELETE", f"/admin/api/workers/{stack.worker_id}")
     assert status == 200, data
     assert data["worker"]["revoked_at"] is not None
 
@@ -170,12 +172,12 @@ async def test_client_clock_must_be_within_five_minutes(make_stack, monkeypatch,
 
 
 @pytest.mark.parametrize(
-    "quota",
-    [{"requests_per_day": 1}, {"tokens_per_day": sum(FAKE_USAGE["ollama"])}],
-    ids=["每日請求數", "每日token數"],
+    "limits",
+    [{"requests_per_window": 1}, {"output_tokens_per_window": FAKE_USAGE["ollama"][1]}],
+    ids=["requests per window", "output tokens per window"],
 )
-async def test_quota_exceeded_in_openai_error_shape(make_stack, quota):
-    stack = await make_stack(alice={"quota": quota})
+async def test_quota_exceeded_in_openai_error_shape(make_stack, limits):
+    stack = await make_stack(key_extra={"custom_limits": limits})
     status, _, _ = await stack.chat(MODELS["ollama"], max_tokens=60)
     assert status == 200
 
@@ -193,9 +195,9 @@ async def test_revoked_api_key_is_unauthorized(make_stack):
     stack = await make_stack()
     assert (await stack.chat(MODELS["ollama"]))[0] == 200
 
-    # alice 在帳號網站撤銷自己的金鑰。
-    await stack.portal.revoke_key(stack.client.api_key_id)
-    assert (await stack.portal.portal())["keys"] == []
+    # The admin revokes the key.
+    await stack.console.revoke_key(stack.client.api_key_id)
+    assert await stack.console.keys() == []
 
     # 經過代理：OpenAI 錯誤形狀的 401。
     status, data, _ = await stack.chat(MODELS["ollama"])

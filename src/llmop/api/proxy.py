@@ -169,8 +169,8 @@ def _acquire(state: AppState, key: ApiKey | None) -> Lease:
         headers = dict(state.quota.headers(key))
         if exc.retry_after:
             headers["Retry-After"] = str(int(exc.retry_after))
-        etype = "tokens" if exc.code == "tokens_limit_exceeded" else "requests"
-        raise ApiError(429, exc.message, type=etype, code=exc.code, headers=headers) from None
+        raise ApiError(429, exc.message, type="rate_limit_error", code=exc.code,
+                       headers=headers) from None
 
 
 def _queue_tier(lease: Lease) -> str:

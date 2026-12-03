@@ -24,7 +24,6 @@ from llmop.worker import cli as worker_cli
 
 from .conftest import node_config, start_backends
 from .harness import (
-    ALICE_PASSWORD,
     DEFAULT_REPLY,
     MODELS,
     ROOT_PASSWORD,
@@ -41,7 +40,7 @@ async def test_llmop_serve_subprocess_end_to_end(llmop_home, tmp_path, aiohttp_s
     config_path = tmp_path / "config.yaml"
     config_path.write_text(yaml.safe_dump(raw, allow_unicode=True), encoding="utf-8")
     ls = raw["listeners"]
-    local, ui = f"http://127.0.0.1:{ls['local']}", f"http://127.0.0.1:{ls['public_ui']}"
+    local = f"http://127.0.0.1:{ls['local']}"
 
     # 節點內的 worker：先 `llmop worker init`（serve 會把 gateway_url 換成本機入口並自動註冊）。
     capsys.readouterr()
@@ -70,7 +69,7 @@ async def test_llmop_serve_subprocess_end_to_end(llmop_home, tmp_path, aiohttp_s
 
     reader = asyncio.create_task(drain())
     http = aiohttp.ClientSession()
-    console, portal = WebClient(local), WebClient(ui)
+    console = WebClient(local)
     proxy_server = None
     try:
         async def healthy() -> bool:
@@ -91,21 +90,20 @@ async def test_llmop_serve_subprocess_end_to_end(llmop_home, tmp_path, aiohttp_s
             assert (await resp.json())["model"] == MODELS["ollama"]
 
         # 控制台：節點內的 worker 自動註冊並上線；API 連結含 gate。
-        await console.login("root", ROOT_PASSWORD)
+        await console.login(ROOT_PASSWORD)
 
         async def worker_online() -> bool:
-            workers = (await console.overview())["workers"]
+            workers = await console.workers()
             return len(workers) == 1 and workers[0]["online"] and workers[0]["name"] == "this computer"
 
         await wait_until(worker_online, timeout=20, what=" 節點內的 worker 上線")
-        link = (await console.overview())["api_link"]["url"]
-        assert re.fullmatch(rf"http://127\.0\.0\.1:{ls['public_api']}/[A-Za-z0-9_-]{{40,}}", link), link
+        link = (await console.status())["public"]["base_url"]
+        assert re.fullmatch(rf"http://127\.0\.0\.1:{ls['public']}/[A-Za-z0-9_-]{{40,}}", link), link
 
         # 帳號網站：alice 以 `llmop client keygen` 的公鑰建立加密專用的 key。
         assert client_cli.main(["keygen"]) == 0
         public_key = re.search(r"public_key: (\S+)", capsys.readouterr().out).group(1)
-        await portal.login("alice", ALICE_PASSWORD)
-        _, api_key = await portal.create_key("cli", sig_public_key=public_key, encryption="required")
+        _, api_key = await console.create_key("cli", sig_public_key=public_key, encryption="required")
 
         # 用戶端代理經 gate 走加密面，釘選 worker 主控台印出的公鑰。
         cfg = ClientConfig(gateway_url=link, api_key=api_key, pinned_workers=(worker_key["public_key"],))
@@ -128,7 +126,6 @@ async def test_llmop_serve_subprocess_end_to_end(llmop_home, tmp_path, aiohttp_s
             assert (await resp.json())["error"]["code"] == "encryption_required"
     finally:
         await console.close()
-        await portal.close()
         await http.close()
         if proc.returncode is None:
             proc.send_signal(signal.CTRL_BREAK_EVENT if windows else signal.SIGTERM)

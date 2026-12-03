@@ -77,6 +77,9 @@ class TunnelControl:
         m = self.manager
         link = getattr(self.state, "api_link", None)
         info = m.as_dict() if m is not None and hasattr(m, "as_dict") else {}
+        if m is not None:
+            info.setdefault("url", getattr(m, "url", None))
+            info.setdefault("status", getattr(m, "status", None))
         url = info.get("url") or (cfg.tunnel.public_url.rstrip("/") if self.running and
                                   cfg.tunnel.public_url else None)
         api_url = None
