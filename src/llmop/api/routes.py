@@ -2,15 +2,16 @@
 
 ``build_api_router(state, zone)`` (DISPATCH T-6):
 
-* ``zone="local"`` - the key-less local entrance: every request runs as the config's
-  ``local_account``; streaming on by default.
-* ``zone="public"`` - API key required; keys marked ``encryption: required`` get 403
-  (they only work through the encrypted relay); ``stream: true`` is answered with one
-  complete SSE chunk unless public streaming is enabled (TIERS 7.5).
-* ``zone=None`` (default) - the v0.1 behaviour (API key, streaming, error details).
+* ``zone="local"`` - the local listener (127.0.0.1 only). With an API key the key's
+  limits apply exactly as on the public API; without one (``server.local_keyless``,
+  default on) the request runs as the admin, unlimited. Streaming always allowed.
+* ``zone="public"`` - the API behind the tunnel: API key required; ``stream: true`` is
+  answered with one complete SSE chunk unless ``server.public_stream`` is on.
+* ``zone=None`` - like ``local`` but with backend error details (tests / debugging).
 
-Both zones: the single configured ``model``, the scheduler's queue, the usage tables,
-a 4 MiB request body limit and no backend error details in responses.
+Everywhere: keys marked ``encryption: required`` get 403 (they only work through the
+encrypted relay), the single configured ``model``, the queue, per-key limits and a
+4 MiB request body limit.
 """
 
 from __future__ import annotations
@@ -27,11 +28,12 @@ from fastapi.routing import APIRoute
 from starlette.exceptions import HTTPException
 from starlette.responses import Response
 
-from ..auth import ApiCaller, AuthError, authenticate_api, client_ip, key_allows_plaintext
+from ..auth import AuthError, authenticate_api, client_ip, key_allows_plaintext
 from ..backends import ModelInfo
-from ..config import Account, Config
+from ..config import Config
+from ..store import ApiKey
 from .errors import ApiError, openai_error
-from .proxy import forward, json_response, model_permitted
+from .proxy import forward, json_response
 
 if TYPE_CHECKING:
     from ..app import AppState
@@ -123,16 +125,16 @@ def model_object(model_id: str, info: ModelInfo, created: int) -> dict:
     return obj
 
 
-async def visible_models(state: AppState, account: Account) -> list[dict]:
-    """OpenAI model objects the account may use: backend models (deduplicated by
-    id, first backend wins - same as routing) plus usable ``model_aliases``."""
+async def visible_models(state: AppState) -> list[dict]:
+    """OpenAI model objects: backend models (deduplicated by id, first backend wins -
+    same as routing) plus ``model_aliases`` whose target exists."""
     cfg = state.config
     created = int(state.started_at)
     models = await state.router.list_models()
     seen: set[str] = set()
     out: list[dict] = []
     for m in models:
-        if m.id in seen or not model_permitted(account, cfg, m.id, m.backend, m.id):
+        if m.id in seen:
             continue
         seen.add(m.id)
         out.append(model_object(m.id, m, created))
@@ -140,7 +142,7 @@ async def visible_models(state: AppState, account: Account) -> list[dict]:
         if alias in seen:
             continue
         hit = state.router.lookup(models, target)
-        if hit is not None and model_permitted(account, cfg, alias, hit.backend, hit.id):
+        if hit is not None:
             seen.add(alias)
             out.append(model_object(alias, hit, created))
     return out
@@ -153,11 +155,6 @@ def single_model_object(state: AppState, model: str, models: list | None = None)
     return model_object(model, info, int(state.started_at))
 
 
-def _tables(state: AppState) -> Any:
-    usage = getattr(state, "usage", None)
-    return usage if usage is not None else getattr(getattr(state, "quota", None), "tables", None)
-
-
 def build_api_router(state: AppState, zone: str | None = None, *,
                      public_stream: bool | None = None) -> APIRouter:
     """``zone``: ``"local"``, ``"public"`` or None (v0.1 behaviour, see module doc).
@@ -168,23 +165,14 @@ def build_api_router(state: AppState, zone: str | None = None, *,
         raise ValueError(f"zone must be one of {ZONES}, got {zone!r}")
     router = APIRouter(prefix="/v1", route_class=OpenAIRoute)
 
-    def authenticate(request: Request) -> tuple[Config, ApiCaller]:
+    def authenticate(request: Request) -> tuple[Config, ApiKey | None]:
         cfg = state.config  # per request: follows config reloads
-        if zone == "local":
-            name = getattr(cfg, "local_account", "") or ""
-            account = cfg.account(name) if name else None
-            if account is None:
-                raise ApiError(503, "本機入口沒有設定帳號 (no local_account is configured).",
-                               code="local_account_missing")
-            if account.disabled:
-                raise AuthError("This account is disabled.", code="account_disabled", status=403)
-            return cfg, ApiCaller(account=account, key=None)  # type: ignore[arg-type]
-        caller = authenticate_api(request, cfg, state.store, allow_guest=True,
-                                  usage=_tables(state))
-        if not key_allows_plaintext(caller.key, caller.account):
-            raise ApiError(403, "這把 key 只能用於加密模式 (this API key only works through the "
-                           "encrypted relay, /e2e/v1).", code="encryption_required")
-        return cfg, caller
+        keyless = zone != "public" and bool(getattr(cfg.server, "local_keyless", True))
+        key = authenticate_api(request, state.store, required=not keyless)
+        if not key_allows_plaintext(key):
+            raise ApiError(403, "This API key only works through the encrypted relay "
+                           "(/e2e/v1).", code="encryption_required")
+        return cfg, key
 
     def streaming_allowed(cfg: Config) -> bool:
         if zone != "public":
@@ -194,21 +182,17 @@ def build_api_router(state: AppState, zone: str | None = None, *,
         return bool(getattr(cfg.server, "public_stream", False))
 
     async def proxy(request: Request, endpoint: str) -> Response:
-        cfg, caller = authenticate(request)
-        body = await read_json(request, MAX_BODY_BYTES if zone else None)
-        key = caller.key
+        cfg, key = authenticate(request)
+        body = await read_json(request, MAX_BODY_BYTES)
         return await forward(
-            state, endpoint, body, account=caller.account, key_id=key.id if key else None,
-            client_ip=client_ip(request, cfg), key=key, zone=zone,
+            state, endpoint, body, key=key, client_ip=client_ip(request, cfg), zone=zone,
             stream_ok=streaming_allowed(cfg),
         )
 
-    async def models_for(caller: ApiCaller) -> list[dict]:
+    async def models_for() -> list[dict]:
         single = (getattr(state.config, "model", "") or "").strip()
         if not single:
-            if caller.account is None:
-                return []
-            return await visible_models(state, caller.account)
+            return await visible_models(state)
         try:
             models = await state.router.list_models()
         except Exception:
@@ -218,21 +202,21 @@ def build_api_router(state: AppState, zone: str | None = None, *,
 
     @router.get("/models")
     async def list_models(request: Request) -> Response:
-        _, caller = authenticate(request)
-        return json_response({"object": "list", "data": await models_for(caller)})
+        authenticate(request)
+        return json_response({"object": "list", "data": await models_for()})
 
     @router.get("/models/{model_id:path}")
     async def retrieve_model(request: Request, model_id: str) -> Response:
-        cfg, caller = authenticate(request)
-        for obj in await models_for(caller):
+        cfg, _ = authenticate(request)
+        for obj in await models_for():
             if obj["id"] == model_id:
                 return json_response(obj)
-        if (getattr(cfg, "model", "") or "").strip() or caller.account is None:
+        if (getattr(cfg, "model", "") or "").strip():
             raise ApiError(404, f"The model '{model_id}' does not exist or is not available.",
                            code="model_not_found", param="model")
         # Also accept "<backend>/<model>" and ":latest" spellings that routing accepts.
         hit = state.router.lookup(await state.router.list_models(), model_id)
-        if hit is not None and model_permitted(caller.account, cfg, model_id, hit.backend, hit.id):
+        if hit is not None:
             return json_response(model_object(model_id, hit, int(state.started_at)))
         raise ApiError(404, f"The model '{model_id}' does not exist or is not available.",
                        code="model_not_found", param="model")
@@ -251,36 +235,8 @@ def build_api_router(state: AppState, zone: str | None = None, *,
 
     @router.get("/me")
     async def me(request: Request) -> Response:
-        cfg, caller = authenticate(request)
-        acc, key = caller.account, caller.key
-        out: dict[str, Any] = {"object": "account"}
-        if acc is not None:
-            out.update({
-                "username": acc.username,
-                "display_name": acc.display_name or acc.username,
-                "role": acc.role,
-                "models": list(acc.models),
-                "quota": state.quota.usage(acc),
-            })
-        else:  # GUEST key
-            out.update({"username": None, "display_name": key.label or key.name,
-                        "role": "guest", "models": [], "quota": None})
-        out["key"] = None if key is None else {
-            "id": key.id,
-            "name": key.name,
-            "display": key.display,
-            "created_at": key.created_at,
-            "last_used_at": key.last_used_at,
-            "expires_at": key.expires_at,
-            "encryption": getattr(key, "encryption", "optional"),
-        }
-        if zone is not None:
-            out.update(usage_info(state, acc, key))
-            out["zone"] = zone
-            single = (getattr(cfg, "model", "") or "").strip()
-            if single:
-                out["models"] = [single]
-        return json_response(out)
+        cfg, key = authenticate(request)
+        return json_response(me_info(state, cfg, key, zone))
 
     @router.api_route("/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
                       include_in_schema=False)
@@ -291,36 +247,37 @@ def build_api_router(state: AppState, zone: str | None = None, *,
     return router
 
 
-def usage_info(state: AppState, account: Account | None, key: Any) -> dict:
-    """``/v1/me`` additions (TIERS 7.4 / 10): tier, NORMAL/LOW, both usage tables
-    (or the GUEST budget) and the caller's place in the queue."""
-    tables = _tables(state)
-    status: dict | None = None
-    if tables is not None:
-        try:
-            status = tables.status(account, key if key is not None and key.is_guest else None)
-        except Exception:
-            log.exception("usage status failed")
-    tier = (status or {}).get("tier") or (getattr(account, "tier", None) if account else "guest")
-    info: dict[str, Any] = {
-        "tier": tier,
-        "status": (status or {}).get("state") or "NORMAL",
-        "usage": None if status is None else {
-            "bucket": status.get("bucket"),
-            "weekly": status.get("weekly"),
-            "guest": status.get("guest"),
-            "retry_after": status.get("retry_after"),
-        },
-    }
+def key_public(key: ApiKey | None) -> dict | None:
+    """What a key holder may see of their key (no note: that is the admin's)."""
+    if key is None:
+        return None
+    return {"id": key.id, "name": key.name, "display": key.display,
+            "created_at": key.created_at, "last_used_at": key.last_used_at,
+            "expires_at": key.expires_at, "encryption": key.encryption}
+
+
+def me_info(state: AppState, cfg: Config, key: ApiKey | None, zone: str | None) -> dict:
+    """``GET /v1/me``: the caller's key, limits, usage in the window, cooldown and
+    queue place. ``key=None`` = the key-less local admin."""
+    out: dict[str, Any] = {"object": "key", "zone": zone or "local",
+                           "admin": key is None, "key": key_public(key)}
+    single = (getattr(cfg, "model", "") or "").strip()
+    out["models"] = [single] if single else []
+    try:
+        out["quota"] = state.quota.status(key)
+    except Exception:
+        log.exception("quota status failed")
+        out["quota"] = None
     sched = getattr(state, "scheduler", None)
     if sched is None:
-        info["queue"] = None
-        return info
+        out["queue"] = None
+        return out
+    from ..quota import subject_of
+
     snap = sched.snapshot()
-    name = account.username if account is not None else f"guest:{key.id}"
-    mine = snap["accounts"].get(name) or {}
+    mine = snap["accounts"].get(subject_of(key)) or {}
     eta = mine.get("eta")
-    info["queue"] = {
+    out["queue"] = {
         "position": mine.get("position"),
         "eta": None if eta is None else math.ceil(eta),
         "running": mine.get("running", 0),
@@ -329,4 +286,4 @@ def usage_info(state: AppState, account: Account | None, key: Any) -> dict:
         "total_running": snap["running"],
         "slots": snap["slots"],
     }
-    return info
+    return out

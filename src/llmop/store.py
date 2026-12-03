@@ -15,11 +15,15 @@ Schema versions (``PRAGMA user_version``):
   reset, label`` and ``username`` may be NULL (GUEST key); ``sessions.origin``;
   new tables ``workers, worker_keys, worker_models, buckets, api_link``.
   Older files are upgraded in place when opened (see :meth:`Store._migrate`).
+* 3   -- v0.4 (single admin): api_keys gains ``note, disabled, limits`` (JSON of a
+  key's custom limits, NULL = its tier) and ``usage_reset_at``; ``username`` is
+  always ``admin`` for new keys (kept for old rows); index on usage_events(key_id, ts).
 """
 
 from __future__ import annotations
 
 import hmac
+import json
 import secrets
 import sqlite3
 import threading
@@ -32,7 +36,7 @@ from pathlib import Path
 from . import security
 from .protocol import ProtocolError
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 ENCRYPTION_MODES = ("optional", "required")
 REG_TOKEN_TTL_SECONDS = 3600
 
@@ -53,12 +57,16 @@ CREATE TABLE IF NOT EXISTS {table} (
     tier           TEXT,                -- NULL = the account's tier; 'guest' for GUEST keys
     budget_tokens  INTEGER,             -- GUEST total budget (NULL = tier default)
     reset          INTEGER NOT NULL DEFAULT 0,        -- GUEST: budget resets weekly
-    label          TEXT NOT NULL DEFAULT ''
+    label          TEXT NOT NULL DEFAULT '',
+    note           TEXT NOT NULL DEFAULT '',
+    disabled       INTEGER NOT NULL DEFAULT 0,
+    limits         TEXT,                -- JSON custom limits (NULL = the tier's)
+    usage_reset_at REAL                 -- usage before this does not count
 )"""
 API_KEY_COLUMNS = (
     "id", "username", "name", "key_hash", "display", "created_at", "last_used_at",
     "expires_at", "revoked_at", "sig_public_key", "encryption", "tier", "budget_tokens",
-    "reset", "label",
+    "reset", "label", "note", "disabled", "limits", "usage_reset_at",
 )
 
 SCHEMA = API_KEYS_DDL.format(table="api_keys") + """;
@@ -96,6 +104,7 @@ CREATE TABLE IF NOT EXISTS usage_events (
     error             TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS ix_usage_user_ts ON usage_events(username, ts);
+CREATE INDEX IF NOT EXISTS ix_usage_key_ts ON usage_events(key_id, ts);
 
 CREATE TABLE IF NOT EXISTS kv (
     k TEXT PRIMARY KEY,
@@ -152,7 +161,7 @@ CREATE TABLE IF NOT EXISTS worker_models (
 @dataclass
 class ApiKey:
     id: str
-    username: str | None  # None = GUEST key
+    username: str | None  # "admin" (v0.2 rows: the old account name)
     name: str
     display: str
     created_at: float
@@ -165,16 +174,30 @@ class ApiKey:
     budget_tokens: int | None = None
     reset: bool = False
     label: str = ""
+    note: str = ""
+    disabled: bool = False
+    limits: dict | None = None  # custom limits (TierLimits keys); None = the tier's
+    usage_reset_at: float | None = None
 
     @property
     def active(self) -> bool:
+        """Not revoked and not expired (a disabled key is still "active")."""
         if self.revoked_at is not None:
             return False
         return self.expires_at is None or self.expires_at > time.time()
 
     @property
-    def is_guest(self) -> bool:
-        return self.username is None or self.tier == "guest"
+    def usable(self) -> bool:
+        return self.active and not self.disabled
+
+    @property
+    def state(self) -> str:
+        """``active`` | ``disabled`` | ``expired`` | ``revoked``."""
+        if self.revoked_at is not None:
+            return "revoked"
+        if self.expires_at is not None and self.expires_at <= time.time():
+            return "expired"
+        return "disabled" if self.disabled else "active"
 
 
 @dataclass
@@ -304,20 +327,18 @@ class Store:
 
     # ---------------------------------------------------------------- API keys
     def create_api_key(
-        self, username: str | None, name: str = "", expires_at: float | None = None, *,
-        sig_public_key: str | None = None, encryption: str = "optional",
-        tier: str | None = None, budget_tokens: int | None = None, reset: bool = False,
-        label: str = "",
+        self, username: str | None = "admin", name: str = "", expires_at: float | None = None,
+        *, sig_public_key: str | None = None, encryption: str = "optional",
+        tier: str | None = None, label: str = "", note: str = "",
+        limits: dict | None = None, disabled: bool = False,
     ) -> tuple[str, ApiKey]:
-        """Returns ``(plaintext_key, record)``. The plaintext is never stored.
-
-        ``username=None`` makes a GUEST key (use :meth:`create_guest_key`)."""
+        """Returns ``(plaintext_key, record)``. The plaintext is never stored."""
         if encryption not in ENCRYPTION_MODES:
             raise ValueError(f"encryption must be one of {ENCRYPTION_MODES}")
         key = security.new_api_key()
         rec = ApiKey(
             id=security.new_id("key"),
-            username=username,
+            username=username or "admin",
             name=name.strip()[:60],
             display=security.key_display(key),
             created_at=time.time(),
@@ -326,31 +347,22 @@ class Store:
             revoked_at=None,
             sig_public_key=sig_public_key or None,
             encryption=encryption,
-            tier=tier,
-            budget_tokens=None if budget_tokens is None else int(budget_tokens),
-            reset=bool(reset),
+            tier=tier or None,
             label=label.strip()[:60],
+            note=note.strip()[:500],
+            disabled=bool(disabled),
+            limits=dict(limits) if limits else None,
         )
         self._exec(
             "INSERT INTO api_keys (id, username, name, key_hash, display, created_at, expires_at,"
-            " sig_public_key, encryption, tier, budget_tokens, reset, label)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (rec.id, username, rec.name, security.sha256_hex(key), rec.display,
+            " sig_public_key, encryption, tier, label, note, disabled, limits)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (rec.id, rec.username, rec.name, security.sha256_hex(key), rec.display,
              rec.created_at, expires_at, rec.sig_public_key, rec.encryption, rec.tier,
-             rec.budget_tokens, int(rec.reset), rec.label),
+             rec.label, rec.note, int(rec.disabled),
+             json.dumps(rec.limits) if rec.limits else None),
         )
         return key, rec
-
-    def create_guest_key(
-        self, label: str = "", *, budget_tokens: int | None = None,
-        expires_at: float | None = None, encryption: str = "optional", reset: bool = False,
-        sig_public_key: str | None = None,
-    ) -> tuple[str, ApiKey]:
-        """A GUEST key (TIERS 8): no account; ``budget_tokens=None`` = tier default."""
-        return self.create_api_key(
-            None, label, expires_at, sig_public_key=sig_public_key, encryption=encryption,
-            tier="guest", budget_tokens=budget_tokens, reset=reset, label=label,
-        )
 
     @staticmethod
     def _key_row(row: sqlite3.Row) -> ApiKey:
@@ -360,7 +372,8 @@ class Store:
             expires_at=row["expires_at"], revoked_at=row["revoked_at"],
             sig_public_key=row["sig_public_key"], encryption=row["encryption"],
             tier=row["tier"], budget_tokens=row["budget_tokens"], reset=bool(row["reset"]),
-            label=row["label"],
+            label=row["label"], note=row["note"], disabled=bool(row["disabled"]),
+            limits=_load_limits(row["limits"]), usage_reset_at=row["usage_reset_at"],
         )
 
     def get_api_key(self, key_id: str) -> ApiKey | None:
@@ -377,30 +390,28 @@ class Store:
             return None
         return self._key_row(row)
 
-    def list_guest_keys(self, include_revoked: bool = True) -> list[ApiKey]:
-        sql = "SELECT * FROM api_keys WHERE (username IS NULL OR tier = 'guest')"
-        if not include_revoked:
-            sql += " AND revoked_at IS NULL"
-        sql += " ORDER BY created_at DESC"
-        return [self._key_row(r) for r in self._all(sql)]
+    KEY_FIELDS = ("name", "note", "tier", "limits", "encryption", "sig_public_key",
+                  "disabled", "expires_at", "usage_reset_at", "label")
 
-    def update_api_key(
-        self, key_id: str, changes: dict, username: str | None = None
-    ) -> ApiKey | None:
-        """Change ``sig_public_key``, ``encryption`` or ``label``. When ``username`` is
-        given the key must belong to that user. Returns the record, or None."""
-        allowed = {"sig_public_key", "encryption", "label"}
-        if not changes.keys() <= allowed:
-            raise ValueError("field not allowed")
+    def update_api_key(self, key_id: str, changes: dict) -> ApiKey | None:
+        """Change any of :attr:`KEY_FIELDS`. Returns the new record, or None when there
+        is no such key."""
+        if not changes.keys() <= set(self.KEY_FIELDS):
+            raise ValueError(f"field not allowed: {sorted(set(changes) - set(self.KEY_FIELDS))}")
         if "encryption" in changes and changes["encryption"] not in ENCRYPTION_MODES:
             raise ValueError(f"encryption must be one of {ENCRYPTION_MODES}")
         rec = self.get_api_key(key_id)
-        if rec is None or (username is not None and rec.username != username):
+        if rec is None:
             return None
-        if changes:
-            assignments = ", ".join(f"{name} = ?" for name in changes)
+        values = dict(changes)
+        if "limits" in values:
+            values["limits"] = json.dumps(values["limits"]) if values["limits"] else None
+        if "disabled" in values:
+            values["disabled"] = int(bool(values["disabled"]))
+        if values:
+            assignments = ", ".join(f"{name} = ?" for name in values)
             self._exec(f"UPDATE api_keys SET {assignments} WHERE id = ?",
-                       (*changes.values(), key_id))
+                       (*values.values(), key_id))
         return self.get_api_key(key_id)
 
     def find_api_key(self, plaintext: str) -> ApiKey | None:
@@ -432,17 +443,9 @@ class Store:
         sql += " ORDER BY created_at DESC"
         return [self._key_row(r) for r in self._all(sql, tuple(params))]
 
-    def count_active_keys(self, username: str) -> int:
-        return sum(1 for k in self.list_api_keys(username) if k.active)
-
-    def revoke_api_key(self, key_id: str, username: str | None = None) -> bool:
-        """Revoke a key. When ``username`` is given the key must belong to that user."""
+    def revoke_api_key(self, key_id: str) -> bool:
         sql = "UPDATE api_keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL"
-        params: tuple = (time.time(), key_id)
-        if username is not None:
-            sql += " AND username = ?"
-            params += (username,)
-        return self._exec(sql, params).rowcount > 0
+        return self._exec(sql, (time.time(), key_id)).rowcount > 0
 
     # ---------------------------------------------------------------- sessions
     def create_session(
@@ -554,23 +557,57 @@ class Store:
             (since_ts,),
         )]
 
-    def usage_by_key(self, key_ids: list[str], since_ts: float = 0.0) -> dict[str, dict]:
-        """``{key_id: {"requests", "total"}}`` since ``since_ts`` (0 = all time)."""
-        if not key_ids:
-            return {}
-        marks = ",".join("?" * len(key_ids))
-        rows = self._all(
-            "SELECT key_id, COUNT(*) AS requests, COALESCE(SUM(total_tokens), 0) AS total"
-            f" FROM usage_events WHERE key_id IN ({marks}) AND ts >= ? GROUP BY key_id",
-            (*key_ids, float(since_ts)),
-        )
-        return {r["key_id"]: {"requests": int(r["requests"]), "total": int(r["total"])}
-                for r in rows}
+    def usage_by_key(self, key_ids: list[str] | None, since_ts: float = 0.0) -> dict:
+        """``{key_id: {"requests", "input", "output", "total", "errors"}}`` since
+        ``since_ts`` (0 = all time). ``key_ids=None`` = every key (and ``None`` for
+        key-less local requests)."""
+        sql = ("SELECT key_id, COUNT(*) AS requests, COALESCE(SUM(prompt_tokens), 0) AS input,"
+               " COALESCE(SUM(completion_tokens), 0) AS output,"
+               " COALESCE(SUM(total_tokens), 0) AS total,"
+               " SUM(CASE WHEN status = 'ok' THEN 0 ELSE 1 END) AS errors"
+               " FROM usage_events WHERE ts >= ?")
+        params: tuple = (float(since_ts),)
+        if key_ids is not None:
+            if not key_ids:
+                return {}
+            sql += f" AND key_id IN ({','.join('?' * len(key_ids))})"
+            params += tuple(key_ids)
+        rows = self._all(sql + " GROUP BY key_id", params)
+        return {r["key_id"]: {k: int(r[k] or 0) for k in
+                              ("requests", "input", "output", "total", "errors")} for r in rows}
 
-    def recent_usage(self, username: str | None, limit: int = 50) -> list[dict]:
+    def key_events(self, key_id: str, since_ts: float) -> list[tuple[float, int, int]]:
+        """``(ts, prompt_tokens, completion_tokens)`` of a key since ``since_ts``,
+        oldest first (the rolling-window quota reads this)."""
+        rows = self._all(
+            "SELECT ts, prompt_tokens, completion_tokens FROM usage_events"
+            " WHERE key_id = ? AND ts >= ? ORDER BY ts", (key_id, float(since_ts)))
+        return [(float(r[0]), int(r[1]), int(r[2])) for r in rows]
+
+    def usage_timeline(self, since_ts: float, bucket_seconds: int,
+                       key_id: str | None = None) -> list[dict]:
+        """Totals per time bucket (``start`` = bucket start, Unix seconds), oldest first."""
+        b = max(1, int(bucket_seconds))
+        sql = ("SELECT CAST(ts / ? AS INTEGER) * ? AS start, COUNT(*) AS requests,"
+               " COALESCE(SUM(prompt_tokens),0) AS input,"
+               " COALESCE(SUM(completion_tokens),0) AS output"
+               " FROM usage_events WHERE ts >= ?")
+        params: tuple = (b, b, float(since_ts))
+        if key_id is not None:
+            sql += " AND key_id = ?"
+            params += (key_id,)
+        sql += " GROUP BY start ORDER BY start"
+        return [{k: int(r[k]) for k in ("start", "requests", "input", "output")}
+                for r in self._all(sql, params)]
+
+    def recent_usage(self, username: str | None = None, limit: int = 50, *,
+                     key_id: str | None = None) -> list[dict]:
         sql = "SELECT * FROM usage_events"
         params: tuple = ()
-        if username is not None:
+        if key_id is not None:
+            sql += " WHERE key_id = ?"
+            params = (key_id,)
+        elif username is not None:
             sql += " WHERE username = ?"
             params = (username,)
         # id breaks ties: Windows' clock can give two quick requests the same ts.
@@ -767,3 +804,13 @@ class Store:
 
 def _now(now: int | None) -> int:
     return int(time.time()) if now is None else now
+
+
+def _load_limits(text: str | None) -> dict | None:
+    if not text:
+        return None
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) and data else None

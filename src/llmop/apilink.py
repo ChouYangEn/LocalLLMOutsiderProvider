@@ -119,13 +119,12 @@ def mask_api_link(url: str, keep: int = MASK_KEEP) -> str:
 
 def api_base_url(cfg: Any, tunnel: Any = None, store: Any = None) -> str:
     """Where the API listener is reachable: the live API tunnel URL, else the named
-    tunnel's ``tunnels.api.public_url``, else (another process) the URL the API tunnel
-    published in the store, else the loopback address of ``listeners.public_api``."""
+    tunnel's ``tunnel.public_url``, else (another process) the URL the tunnel
+    published in the store, else the loopback address of ``listeners.public``."""
     url = getattr(tunnel, "url", None) if tunnel is not None else None
     if url:
         return str(url).rstrip("/")
-    tunnels = getattr(cfg, "tunnels", None)
-    fixed = getattr(getattr(tunnels, "api", None), "public_url", "") or ""
+    fixed = getattr(getattr(cfg, "tunnel", None), "public_url", "") or ""
     if fixed:
         return fixed.rstrip("/")
     if store is not None and tunnel is None:
@@ -135,7 +134,7 @@ def api_base_url(cfg: Any, tunnel: Any = None, store: Any = None) -> str:
             got = None
         if got and got[0]:
             return got[0].rstrip("/")
-    port = getattr(getattr(cfg, "listeners", None), "public_api", 8782)
+    port = getattr(getattr(cfg, "listeners", None), "public", 8782)
     return f"http://127.0.0.1:{port}"
 
 
