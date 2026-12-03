@@ -1,4 +1,4 @@
-# Admin API (v0.4)
+# Admin API (v0.4.0a1)
 
 The admin page is a static page served at `http://127.0.0.1:8781/` that talks only to
 the JSON API described here. Everything the page can do goes through these endpoints,
@@ -25,7 +25,8 @@ Every error has the same body:
 {"error": {"code": "invalid_field", "message": "'tier' must be one of [...] or null.", "field": "tier"}}
 ```
 
-`field` appears only when one input field is at fault. `message` is English text you can
+`field` appears only when one input field is at fault. It is the leaf name of that field
+(e.g. `slots`, not `queue.slots`; for an unknown field, the first unknown name). `message` is English text you can
 show as is. Branch on `code`:
 
 | HTTP | code | When |
@@ -69,7 +70,7 @@ No auth.
 
 ```json
 {"logged_in": true, "csrf_token": "Zk3...", "expires_at": 1764800000.0,
- "password_set": true, "version": "0.4.0"}
+ "password_set": true, "version": "0.4.0a1"}
 ```
 
 When logged out: `logged_in: false`, `csrf_token: null`, `expires_at: null`.
@@ -102,7 +103,7 @@ Query: `probe=0` skips asking the backend (faster; `backend.ok` is then `null`).
 
 ```json
 {
-  "version": "0.4.0", "now": 1764790000.0, "started_at": 1764780000.0, "uptime_seconds": 10000,
+  "version": "0.4.0a1", "now": 1764790000.0, "started_at": 1764780000.0, "uptime_seconds": 10000,
   "local": {"admin_url": "http://127.0.0.1:8781/", "base_url": "http://127.0.0.1:8781",
             "v1_url": "http://127.0.0.1:8781/v1", "keyless": true, "streaming": true},
   "public": {"listener": "http://127.0.0.1:8782",
@@ -114,7 +115,9 @@ Query: `probe=0` skips asking the backend (faster; `backend.ok` is then `null`).
              "v1_url": "https://abc.trycloudflare.com/<gate>/v1",
              "e2e_url": "https://abc.trycloudflare.com/<gate>/e2e/v1",
              "last_error": null, "started_at": 1764780001.0, "ready_at": 1764780005.0, "restarts": 0,
-             "rotation": {"...": "see ApiLink.rotation_info: interval, next rotation, grace"}},
+             "rotation": {"interval_seconds": 0, "grace_seconds": 600, "enabled": false,
+                          "next_rotation_at": null, "created_at": 1764780000.0,
+                          "old_link_valid_until": null, "now": 1764790000.0}},
   "backend": {"type": "ollama", "base_url": "http://127.0.0.1:11434", "model": "qwen3.5:9b",
               "backends": 1, "ok": true, "models": ["qwen3.5:9b"], "error": null},
   "queue": {"slots": 1, "running": 0, "waiting": 0},
@@ -129,6 +132,10 @@ Query: `probe=0` skips asking the backend (faster; `backend.ok` is then `null`).
   `tunnel.enabled` = running now; `tunnel.remembered` = the last on/off choice made on
   this page or with `llmop tunnel on|off` (`null` = never chosen; then `tunnel.enabled`
   in the config decides at start). URLs are `null` while the tunnel is off.
+- `tunnel.rotation` (present when the public path is available): `interval_seconds`
+  (0 = no automatic rotation), `grace_seconds`, `enabled` (= `interval_seconds > 0`),
+  `next_rotation_at` (`null` when off), `created_at` (when the current path was made),
+  `old_link_valid_until` (`null` unless the previous path still works), `now`.
 - The full public link contains the secret path (`<gate>`); show it only on demand.
 
 ### POST /admin/api/tunnel
@@ -150,7 +157,8 @@ Request (both optional) `{"change_host": false, "grace_seconds": 600}`.
 ### PUT /admin/api/tunnel/rotation
 
 Automatic rotation. Request `{"interval_seconds": 86400, "grace_seconds": 600}`
-(`interval_seconds: 0` turns it off). Response `{"rotation": {...}}`.
+(`interval_seconds: 0` turns it off). Response `{"rotation": {...}}`, same shape as
+`status.tunnel.rotation`.
 
 ## API keys
 
@@ -158,7 +166,7 @@ Automatic rotation. Request `{"interval_seconds": 86400, "grace_seconds": 600}`
 
 ```json
 {
-  "id": "k_3f9a...", "name": "laptop agent", "note": "", "display": "sk-llop-AbCd…wxyz",
+  "id": "key_3f9a0c1d2e4b5a69", "name": "laptop agent", "note": "", "display": "sk-llop-...wxyz",
   "state": "active", "enabled": true,
   "tier": "standard", "effective_tier": "standard",
   "custom_limits": {"requests_per_minute": 10},
@@ -174,6 +182,8 @@ Automatic rotation. Request `{"interval_seconds": 86400, "grace_seconds": 600}`
 }
 ```
 
+- `id` is `key_` + 16 hex characters. `display` is `sk-llop-...` + the last 4
+  characters of the secret.
 - `state`: `active` | `disabled` | `expired` | `revoked`.
 - `tier`: the tier set on the key, or `null` = the default tier. `effective_tier` is what applies.
 - `custom_limits`: per-key overrides (any subset of the limit fields) or `null`.
@@ -258,22 +268,25 @@ Query `hours` (1–744, default 24) and `limit` (1–500, default 50).
 ```json
 {"key": {"...": "Key"},
  "timeline": {"bucket_seconds": 3600,
-              "points": [{"ts": 1764784800.0, "requests": 4, "input": 400000, "output": 6000, "total": 406000, "errors": 0}]},
+              "points": [{"start": 1764784800, "requests": 4, "input": 400000, "output": 6000}]},
  "recent": [UsageEvent, ...]}
 ```
 
-Buckets are an hour for `hours <= 72`, a day above.
+Buckets are an hour for `hours <= 72`, a day above. `start` is the bucket start (integer
+Unix seconds, aligned to whole UTC hours / UTC days). Only buckets with at least one
+request are listed, oldest first; fill the gaps with zeros when drawing.
 
 ### UsageEvent
 
 ```json
-{"ts": 1764789000.0, "key_id": "k_3f9a...", "key_name": "laptop agent",
- "endpoint": "/v1/chat/completions", "model": "qwen3.5:9b", "status": "ok",
+{"ts": 1764789000.0, "key_id": "key_3f9a0c1d2e4b5a69", "key_name": "laptop agent",
+ "endpoint": "chat.completions", "model": "qwen3.5:9b", "status": "ok",
  "input_tokens": 98000, "output_tokens": 1500, "usage_source": "backend", "stream": true,
- "duration_ms": 41000, "client_ip": "127.0.0.1", "error": null}
+ "duration_ms": 41000, "client_ip": "127.0.0.1", "error": ""}
 ```
 
-`key_id: null` = a key-less call on the local `/v1`. `status`: `ok`, `error`, `cancelled`.
+`key_id: null` = a key-less call on the local `/v1`. `endpoint`: `chat.completions`,
+`completions` or `embeddings`. `error` is `""` when there was none. `status`: `ok`, `error`, `cancelled`.
 
 ### GET /admin/api/tiers
 
@@ -296,7 +309,7 @@ Query `hours` (timeline length, default 24).
 {
   "now": 1764790000.0, "window_seconds": 18000,
   "totals": {"window": Usage, "24h": Usage, "7d": Usage, "all": Usage},
-  "keys": [{"key_id": "k_...", "name": "laptop agent", "state": "active",
+  "keys": [{"key_id": "key_...", "name": "laptop agent", "state": "active",
             "effective_tier": "standard", "custom_limits": false, "encryption": "optional",
             "last_used_at": 1764789000.0, "quota": KeyUsage,
             "usage": {"window": Usage, "24h": Usage, "7d": Usage, "all": Usage}}],
@@ -304,13 +317,15 @@ Query `hours` (timeline length, default 24).
   "cooldowns": 1,
   "timeline": {"bucket_seconds": 3600, "points": [...]},
   "queue": {"slots": 1, "running": 1, "waiting": 2,
-            "keys": {"k_...": {"running": 1, "waiting": 1}}},
+            "keys": {"key_...": {"running": 1, "waiting": 1}}},
   "recent": [UsageEvent, ...],
   "local_subject": "local"
 }
 ```
 
-`Usage` = `{"requests", "input", "output", "total", "errors"}`. `totals` include key-less
+`Usage` = `{"requests", "input", "output", "total", "errors"}`. `timeline` has the same
+shape as in `GET /keys/{id}/usage` (all keys). `recent` holds the 20 most recent events;
+use `GET /usage/recent` for more. `totals` include key-less
 local calls, which are also shown alone in `local`. `cooldowns` = number of keys in
 cooldown now. In `queue.keys` the key-less local caller appears as `local_subject`.
 
@@ -337,6 +352,7 @@ Query `limit` (1–500, default 50), `key_id` (optional). Response `{"events": [
 ```
 
 Secrets (backend API key, tunnel token) are never returned, only `has_*`.
+`backend.max_concurrency` is read-only here (edit `backends[].max_concurrency` in the file).
 
 ### PATCH /admin/api/settings
 
@@ -352,19 +368,29 @@ Any subset of:
 ```
 
 Written to the config file (comments kept) and applied at once. Response: the new
-settings (same shape as GET). Listener ports, the tunnel token and tiers are edited in
-the file. Errors: `400 invalid_field` / `unknown_field` / `invalid_config`, `409 no_config_file`.
+settings (same shape as GET). Listener ports, the tunnel token, tiers and
+`backend.max_concurrency` are edited in the file (sending `backend.max_concurrency`
+gives `400 unknown_field`). Errors: `400 invalid_field` / `unknown_field` / `invalid_config`, `409 no_config_file`.
 
 ### GET /admin/api/backend/models
 
 Query `type`, `base_url` (optional; default = the configured backend). Lists the models
-of a backend, for a model picker. Response `{"type": "ollama", "base_url": "...", "models": ["..."]}`.
-`502 backend_error` when the backend cannot be reached.
+of a backend, for a model picker. Response:
+
+```json
+{"type": "ollama", "base_url": "http://127.0.0.1:11434",
+ "models": [{"id": "qwen3.5:9b", "loaded": true, "context_length": 32768}]}
+```
+
+`loaded` and `context_length` are `null` when the backend does not say.
+`400 invalid_field` for a bad `type` / `base_url`; `502 backend_error` when the backend
+cannot be reached.
 
 ### POST /admin/api/backend/load
 
 Request `{"model": "qwen3.5:9b"}`. Asks the backend to load the model (where it supports
-it). Response is the backend's result object.
+it). Response is the backend's result object. Errors: `400 invalid_field` (missing or bad `model`), `409 no_backend`,
+`502 backend_error`.
 
 ## Workers (encrypted mode)
 
