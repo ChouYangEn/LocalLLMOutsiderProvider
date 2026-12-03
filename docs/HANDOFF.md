@@ -1,4 +1,4 @@
-﻿# 交接文件 — LocalLLMOutsiderProvider
+# 交接文件 — LocalLLMOutsiderProvider
 
 ## 目前狀態（v0.4.0a2，分支 `master-init`）
 
