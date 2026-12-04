@@ -1,6 +1,6 @@
 # LocalLLMOutsiderProvider（`llmop`）v0.4
 
-第一次用？看 [docs/TUTORIAL.md](docs/TUTORIAL.md)
+第一次用？**先看 [docs/GETTING_STARTED_PLAIN.md](docs/GETTING_STARTED_PLAIN.md)**（用人話講清楚：誰是誰、哪一串字是什麼、明文與加密怎麼選、常見錯誤怎麼辦），再照 [docs/TUTORIAL.md](docs/TUTORIAL.md) 一步一步做。
 
 把自己電腦上的 **Ollama / LM Studio / vLLM / llama.cpp** 分享給少數親友或自己的 AI agent，透過 **Cloudflare 通道**對外，前面加上
 **API key、每把 key 的用量上限與冷卻、排隊**。API 跟 OpenAI 相容。只有**一個模型**：請求裡的 `model` 一律換成 `config.yaml` 設定的那一個。

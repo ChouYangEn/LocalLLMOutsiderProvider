@@ -4,6 +4,10 @@
 以 **0.4.0a3**（預發布版）為準。每個指令的完整說明在 [docs/CLI.md](CLI.md)，SDK 在 [docs/SDK.md](SDK.md)，
 加密模式在 [docs/secure/DEPLOY.md](secure/DEPLOY.md)。
 
+> **先看這份**：[GETTING_STARTED_PLAIN.md](GETTING_STARTED_PLAIN.md)——一張圖看懂角色（管理員、worker、用戶端）、
+> 名詞對照表（API 連結、API key、註冊碼、worker 指紋、簽章公鑰各是什麼）、明文與加密怎麼選、常見錯誤對照表。
+> 看懂之後再回來照這份一步一步做，會順很多。
+
 > **整體流程（v0.4）**：只有一位管理者（就是你）、一個啟動檔 `Start.bat`（＝`llmop serve`）。
 > 通道在管理頁 `http://127.0.0.1:8781/` 的「連線」頁開關；在「API Keys」頁替每位朋友建一把 key；
 > 把 **Base URL（API 連結）＋ key** 私下交給他就好。沒有使用者帳號，朋友也不用登入任何網站。
@@ -31,8 +35,11 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
 - **加密模式**＝對話內容在 B 的電腦上先加密，只有 A 跑模型的那台解得開；中間的 Cloudflare 與紀錄檔都看不到內容。
   不加密的叫**明文**（直連）模式，中間看得到內容。
 - **指紋**＝A 的加密金鑰的「身分證號碼」（22 個字元），B 用它確認自己連到的真的是 A，不是冒牌貨。
+- **簽章公鑰**＝加密模式下，**B 在自己電腦上**產生的一串字（43 個字元），交給 A 綁在 key 上。
+  它跟指紋、跟 worker 的註冊碼（`llmop_reg_…`，只有 worker 在另一台電腦時才用得到）是三樣不同的東西，
+  對照表見 [GETTING_STARTED_PLAIN.md 第 2 節](GETTING_STARTED_PLAIN.md#2-名詞對照表哪一串字是什麼)。
 
-> 這是給少數人用的小型服務，不是商業級服務。這一版還沒在真的模型、真的通道、兩台電腦上完整實測過（見 [交辦單](handoff/20261123-v0.3-real-machine.md)）。
+> 這是給少數人用的小型服務，不是商業級服務。0.4.0a3 在 2026-12 做過一輪真機整合實測（一台電腦當閘道＋worker＋LM Studio，經快速通道），觀察到的行為整理在 [GETTING_STARTED_PLAIN.md 第 9 節](GETTING_STARTED_PLAIN.md#9-已知行為2026-12-實測版本-040a3)；其餘還沒實測的項目見 [交辦單](handoff/20261123-v0.3-real-machine.md)。
 
 ---
 
@@ -356,7 +363,11 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
      在別台電腦上請改成 wss://<API 連結>/worker/ws（…）。
    ```
 
-   （worker 跟伺服器在同一台電腦時，`gateway_url` 不用改，也不用自己執行 `llmop worker run`：`llmop serve` 會一起帶起來。改完 `roles` 要關掉 `llmop serve` 的視窗再重開一次。）
+   （worker 跟伺服器在同一台電腦時，`gateway_url` 不用改，也不用自己執行 `llmop worker run`、**不需要註冊碼**：`llmop serve` 會一起帶起來。改完 `roles` 要關掉 `llmop serve` 的視窗再重開一次。）
+
+   重開 `llmop serve` 之後，視窗裡要出現 `已連上閘道：worker_id=…，1 把金鑰，1 個模型`，**模型數不能是 0**。
+   如果是 `0 個模型`，而且上面有一行 `無法取得 ollama http://127.0.0.1:11434 的模型清單`：worker 還在找 Ollama，
+   上面改 `config.json` 的那一步沒做或沒存檔。0 個模型時朋友的 `llmop client add` 會失敗（`fingerprint_mismatch`），明文卻照常能用。
 
    `llmop worker show-key` 印出 `目前的金鑰：` 和同樣的 `key_id`。**`key_id` 那 22 個字元就是指紋。**
    用**別的管道**（當面、電話、另一個通訊軟體）把指紋交給朋友，**不要**跟 API 連結、key 放在同一則訊息裡。
@@ -585,7 +596,7 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
 3. **會看到什麼**：安裝最後一行是 `Successfully installed` 開頭。第二個指令印出：
 
    ```
-   還沒有任何設定檔。用 llmop client prepare + llmop client add，或 llmop client add-plain 建立。
+   No profiles yet. Make one with llmop client prepare + llmop client add, or llmop client add-plain.
    ```
 
 4. **不是這樣怎麼辦**：
@@ -636,6 +647,7 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
      ```
 
      把印出的 `public_key: …` 那一串私下傳給 A，等 A 給你 key（A 的步驟 A10）。
+     這把公鑰是**你的電腦當場產生的**，不是 A 給的；對應的私鑰留在你的電腦。再打一次同樣的指令會印出同一把（第一行變成 `Reusing …`）。
    - 拿到 key、API 連結、指紋之後（網址和指紋換成 A 給你的）：
 
      ```powershell
@@ -670,8 +682,15 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
 4. **不是這樣怎麼辦**：
    - `錯誤（trust）：指紋不符，可能被調包，沒有釘選`：**停下來，不要繼續**。用別的管道跟 A 重新核對指紋。
    - `錯誤（trust）：伺服器沒有公布這個指紋的金鑰（worker 沒上線，或指紋打錯）；沒有釘選`：指紋打錯，或 A 沒開加密（步驟 A7）。
-     核對好之後補上：`llmop client pin --profile home --fingerprint <指紋>`。
-   - `錯誤（auth）：…`：key 不對、被撤銷，或 A 建 key 時沒有貼你的 `public_key`。請 A 重新建一把。
+     也可能是 A 的 worker 上線了但 **0 個模型**（步驟 A7），或你把別的東西（例如 `llmop_reg_…` 註冊碼）當成指紋。
+     這時連結和 key **其實已經存好了**，問題排除後補上就好：`llmop client pin --profile home --fingerprint <指紋>`。
+     **不要為了重來去 `llmop client forget`**：它會把你的簽章私鑰一起刪掉，之前交給 A 的 `public_key` 就作廢，
+     要重新 `prepare`、請 A 把那把 key 換綁新的公鑰。
+   - 再打一次 `add` 出現 `設定檔「home」已存在…`：同上，用 `llmop client pin` 補指紋，不是 `forget`。
+   - `錯誤（auth）：…`：key 不對、過期、被暫停或被撤銷。請 A 看那把 key 的狀態。
+   - `錯誤（trust）：這把 API 金鑰還沒有登記簽章公鑰`，或其他簽章不對的 `錯誤（trust）`（出現在 `--test` 或之後的請求；代碼是 `bad_signature`）：A 建 key 時沒有貼你的 `public_key`，或貼的不是這台電腦這個設定檔的那一把。
+     再打一次 `llmop client prepare --profile home` 印出公鑰，請 A 在那把 key 上對照、換綁。
+   - `test reply:` 後面是空白：會先思考的模型把 `--test` 很小的回答上限用光了，不算失敗；用步驟 B7 再問一次（`max_tokens` 給 4096 以上）。
 
 ### 步驟 B6：自我檢查
 
@@ -755,7 +774,7 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
 
 4. **不是這樣怎麼辦**：
    - 多一行 `（試連失敗：連結不通或伺服器沒在跑；已經存下，稍後再試）`：新連結已經存好了，只是現在連不上。A 的伺服器開了之後再試。
-   - `錯誤（bad_request）：找不到設定檔「tiny」。先執行 llmop client add 或 llmop client add-plain`：名字打錯，用 `llmop client profiles` 看有哪些。
+   - `錯誤（bad_request）：找不到設定檔「tiny」。…`：名字打錯，用 `llmop client profiles` 看有哪些。
 
 ---
 
@@ -774,7 +793,7 @@ Cloudflare 大約 100 秒沒回應就會切斷。加密模式會自動改用輪�
 不要。裡面有資料庫和私鑰。換新版本時，把 `config.yaml` 和整個 `data` 資料夾複製到新資料夾就好。
 
 **B：我的金鑰、key 存在哪？**
-在 `$HOME\.llmop\client\<設定檔名稱>\`，只有你的 Windows 帳號讀得到。不要分享這個資料夾。不用了可以 `llmop client forget --profile <名稱>` 刪掉（這不會撤銷 A 那邊的 key；要撤銷請 A 做）。
+在 `$HOME\.llmop\client\<設定檔名稱>\`，只有你的 Windows 帳號讀得到。不要分享這個資料夾。不用了可以 `llmop client forget --profile <名稱>` 刪掉（這不會撤銷 A 那邊的 key；要撤銷請 A 做）。**注意：`forget` 會連加密用的簽章私鑰一起刪**；之後還要用同一把 key 的話，得重新 `llmop client prepare`，並請 A 把 key 換綁新的公鑰。
 
 **B：可以接 ntu_easy_llm 或其他程式嗎？**
 可以。ntu_easy_llm 的 `remote/api_key/llop` 來源只要寫設定檔名稱（`"llop_profile": "tiny"`），見 ntu_easy_llm 的教學。
