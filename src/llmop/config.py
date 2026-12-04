@@ -35,6 +35,8 @@ DEFAULT_URLS = {
     "openai": "http://127.0.0.1:8000",
 }
 NODE_ROLES = ("gateway", "worker", "client")
+#: other names accepted in ``roles`` (llmop.terms: the decryptor used to be "worker")
+ROLE_ALIASES = {"decryptor": "worker"}
 LISTENER_NAMES = ("local", "public")
 LEGACY_KEYS = ("accounts", "default_quota", "usage", "local_account", "tunnels")
 ADMIN_USER = "admin"
@@ -307,7 +309,9 @@ def _choice(value: Any, choices: tuple, what: str) -> str:
 def _parse_roles(value: Any) -> list[str]:
     if value is None:
         return ["gateway"]
-    roles = [_choice(r, NODE_ROLES, "roles") for r in _as_list(value, "roles")]
+    roles = [ROLE_ALIASES.get(str(r).lower(), r) if isinstance(r, str) else r
+             for r in _as_list(value, "roles")]
+    roles = [_choice(r, NODE_ROLES, "roles") for r in roles]
     if not roles:
         raise ConfigError(f"roles must list at least one of {NODE_ROLES}")
     if len(roles) != len(set(roles)):

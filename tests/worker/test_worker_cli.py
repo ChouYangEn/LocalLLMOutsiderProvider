@@ -75,7 +75,7 @@ def test_prune_asks_for_confirmation(home, monkeypatch):
 def test_commands_without_keys_fail_cleanly(home, capsys):
     for command in (["show-key"], ["rotate-key"], ["prune-keys", "--yes"]):
         assert cli.main(command) == 1
-        assert "llmop worker init" in capsys.readouterr().err
+        assert "llmop decryptor init" in capsys.readouterr().err
 
 
 def test_run_prints_key_and_requires_reg_token_on_first_run(home, capsys):

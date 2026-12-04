@@ -444,7 +444,7 @@ class ApiLink:
 
 
 def worker_ws_url(link_url: str) -> str:
-    """``<api-host>/<gate>`` -> the ``gateway_url`` a remote worker needs
+    """``<api-host>/<gate>`` -> the ``gateway_url`` a decryptor on another computer needs
     (``wss://<api-host>/<gate>/worker/ws``). Never log the result."""
     url = (link_url or "").rstrip("/")
     if url.startswith("https://"):
@@ -455,10 +455,11 @@ def worker_ws_url(link_url: str) -> str:
 
 
 REMOTE_WORKER_REMINDER = (
-    "Remote workers (llmop worker run on another computer) connect through the API "
-    "link: set gateway_url in their worker config.json to the new address and restart "
-    "them. Workers still connected through the old link are disconnected once the old "
-    "link stops working. A worker on this computer is not affected."
+    "Decryptors on other computers (llmop decryptor run) connect through the API "
+    "link: set gateway_url in their config.json to the new address and restart them. "
+    "Those still connected through the old link are disconnected once the old link "
+    "stops working. The built-in decryptor on this computer is not affected. Clients: "
+    "llmop client set-link --profile <name> <new link>."
 )
 
 
@@ -470,3 +471,50 @@ def request_host_change(store: Any) -> None:
 def host_change_pending(store: Any) -> bool:
     got = store.kv_get(RESTART_KV)
     return bool(got and got[0])
+
+
+# --------------------------------------------------------------------------- "the link changed"
+LINK_SEEN_KV = "api_link_seen"  # JSON: sha256 of the current public link, its host, since when
+LINK_SHARED_KV = "api_link_shared"  # sha256 of the link last copied on the admin page
+
+
+def _link_hash(url: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(url.encode("utf-8")).hexdigest()
+
+
+def track_link(store: Any, url: str, now: float | None = None) -> dict:
+    """Remember the public API link (its hash, never the link) and say whether it
+    changed since the admin last copied it. Quick tunnels get a new host name every
+    time cloudflared starts; rotations change the secret path.
+
+    Returns ``{"changed_at", "previous_host", "host_changed", "copied", "needs_resend"}``:
+    ``needs_resend`` = a link was copied before and the current one is different."""
+    now = time.time() if now is None else now
+    host = urlsplit(url).hostname or ""
+    digest = _link_hash(url)
+    try:
+        got = store.kv_get(LINK_SEEN_KV)
+        seen = json.loads(got[0]) if got and got[0] else None
+    except (ValueError, TypeError):
+        seen = None
+    if not isinstance(seen, dict):
+        seen = None
+    if seen is None or seen.get("hash") != digest:
+        new = {"hash": digest, "host": host, "since": now}
+        if seen is not None:
+            new.update(previous_host=seen.get("host") or "", changed_at=now)
+        store.kv_set(LINK_SEEN_KV, json.dumps(new))
+        seen = new
+    shared = store.kv_get(LINK_SHARED_KV)
+    shared = shared[0] if shared and shared[0] else None
+    previous = seen.get("previous_host")
+    return {"changed_at": seen.get("changed_at"), "previous_host": previous or None,
+            "host_changed": bool(previous) and previous != host,
+            "copied": shared == digest, "needs_resend": shared is not None and shared != digest}
+
+
+def mark_link_copied(store: Any, url: str) -> None:
+    """The admin copied ``url`` (to give it to the users)."""
+    store.kv_set(LINK_SHARED_KV, _link_hash(url))

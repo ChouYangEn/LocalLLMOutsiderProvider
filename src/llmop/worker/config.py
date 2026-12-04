@@ -1,8 +1,10 @@
-"""worker 設定（$LLMOP_HOME/worker/config.json）的讀取與啟動檢查。
+"""解密端（decryptor，原 worker）設定（$LLMOP_HOME/worker/config.json）的讀取與啟動檢查。
 
 規則：
 - gateway_url 必須是 wss://；只有連到本機迴圈位址時才允許 ws://。
 - 每個後端的 base_url 都必須是 http:// 加上迴圈位址（127.0.0.0/8、::1、localhost），沒有例外開關。
+- backends 可以寫成字串 "gateway"：沿用閘道 config.yaml 的後端（llmop.decryptor.gateway_backends
+  負責對應，並套用上一條規則）。呼叫端要把對應好的清單以 follow= 傳進來。
 """
 
 from __future__ import annotations
@@ -42,6 +44,9 @@ class WorkerConfig:
     max_concurrency: int = 2
     request_timeout: float = REQUEST_TIMEOUT_SECONDS
     pinned_clients: frozenset[bytes] = frozenset()  # 原始 32 位元組 Ed25519 公鑰；空＝信任閘道轉來的公鑰
+    # 後端從哪來："own"（config.json 自己列的）、"gateway"（backends: "gateway"）、
+    # "gateway_default"（舊安裝沒改過的 Ollama 預設，自動改成沿用閘道）。
+    backend_source: str = "own"
 
 
 # The node's local listener (config listeners.local, default 8781) serves /worker/ws
@@ -49,17 +54,29 @@ class WorkerConfig:
 # wss://<API link>/worker/ws (R-11).
 DEFAULT_GATEWAY_URL = "ws://127.0.0.1:8781/worker/ws"
 
+#: backends 寫成這個字串＝沿用閘道 config.yaml 的後端
+FOLLOW_GATEWAY = "gateway"
+#: v0.4.0a3 以前 `llmop worker init` 寫死的後端；一字不差還是它時，視為「沒改過」
+LEGACY_DEFAULT_BACKENDS = ({"kind": "ollama", "base_url": "http://127.0.0.1:11434"},)
 
-def default_config() -> dict:
-    """`llmop worker init` 寫出的設定範本：連到同一台機器上的閘道、使用本機 Ollama。"""
+
+def default_config(backends: object = None, gateway_url: str | None = None) -> dict:
+    """`llmop decryptor init` 寫出的設定範本。backends 預設是舊的本機 Ollama 範本
+    （呼叫端找得到 config.yaml 時會傳 FOLLOW_GATEWAY）。"""
     return {
-        "gateway_url": DEFAULT_GATEWAY_URL,
-        "backends": [{"kind": "ollama", "base_url": "http://127.0.0.1:11434"}],
+        "gateway_url": gateway_url or DEFAULT_GATEWAY_URL,
+        "backends": [dict(b) for b in LEGACY_DEFAULT_BACKENDS] if backends is None else backends,
         "expose_models": [],
         "max_concurrency": 2,
         "request_timeout": REQUEST_TIMEOUT_SECONDS,
         "pinned_clients": [],
     }
+
+
+def is_legacy_default(backends: object) -> bool:
+    """backends 是否一字不差等於舊版 init 寫的 Ollama 範本。"""
+    return isinstance(backends, list) and [dict(b) if isinstance(b, dict) else b for b in backends] \
+        == [dict(b) for b in LEGACY_DEFAULT_BACKENDS]
 
 
 def is_loopback_host(host: str | None) -> bool:
@@ -146,8 +163,19 @@ def _parse_pinned(value: object) -> frozenset[bytes]:
     return frozenset(keys)
 
 
-def parse_config(obj: object) -> WorkerConfig:
-    """檢查並轉換設定物件。任何問題都丟 ConfigError。"""
+FOLLOW_NEEDS_GATEWAY = (
+    'backends 設成 "gateway"（沿用閘道 config.yaml 的後端），但這裡找不到閘道的 config.yaml。'
+    "同一台電腦請用 llmop serve 內建的解密端，或執行 llmop decryptor run --config <config.yaml>；"
+    "別台電腦請在 backends 列出自己的後端（llmop decryptor init --backend-type … --backend-url …）。"
+)
+
+
+def parse_config(obj: object, follow: list[dict] | None = None, *,
+                 source: str | None = None) -> WorkerConfig:
+    """檢查並轉換設定物件。任何問題都丟 ConfigError。
+
+    follow：閘道 config.yaml 的後端（已對應成解密端的格式），backends 是 "gateway" 時使用；
+    None＝沒有閘道設定可以沿用。source：覆寫 backend_source（呼叫端自動沿用舊預設時用）。"""
     if not isinstance(obj, dict):
         raise ConfigError("設定檔必須是 JSON 物件")
     extra = obj.keys() - _TOP_LEVEL_KEYS
@@ -158,8 +186,16 @@ def parse_config(obj: object) -> WorkerConfig:
     gateway_url = check_gateway_url(obj["gateway_url"])
 
     backends = obj.get("backends")
+    backend_source = "own"
+    if backends == FOLLOW_GATEWAY:
+        if follow is None:
+            raise ConfigError(FOLLOW_NEEDS_GATEWAY)
+        if not follow:
+            raise ConfigError("閘道的 config.yaml 沒有可以沿用的本機後端（解密端只能連 http://127.0.0.1…）；"
+                              "請在 backends 列出解密端自己的後端")
+        backends, backend_source = list(follow), "gateway"
     if not isinstance(backends, list) or not backends:
-        raise ConfigError("backends 必須是非空陣列，至少要設定一個後端")
+        raise ConfigError('backends 必須是非空陣列（至少一個後端），或字串 "gateway"（沿用閘道的後端）')
     parsed_backends = tuple(_parse_backend(item, i) for i, item in enumerate(backends))
 
     expose = obj.get("expose_models", [])
@@ -181,14 +217,22 @@ def parse_config(obj: object) -> WorkerConfig:
         max_concurrency=concurrency,
         request_timeout=float(timeout),
         pinned_clients=_parse_pinned(obj.get("pinned_clients", [])),
+        backend_source=source or backend_source,
     )
 
 
-def load_config(path: Path) -> WorkerConfig:
+def read_raw(path: Path) -> dict:
+    """讀設定檔成 dict（不檢查內容）。"""
     if not path.exists():
-        raise ConfigError(f"找不到設定檔 {path}；請先執行 llmop worker init")
+        raise ConfigError(f"找不到設定檔 {path}；請先執行 llmop decryptor init")
     try:
         obj = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise ConfigError(f"無法讀取設定檔 {path}：{exc}") from exc
-    return parse_config(obj)
+    if not isinstance(obj, dict):
+        raise ConfigError(f"設定檔 {path} 必須是 JSON 物件")
+    return obj
+
+
+def load_config(path: Path, follow: list[dict] | None = None) -> WorkerConfig:
+    return parse_config(read_raw(path), follow)

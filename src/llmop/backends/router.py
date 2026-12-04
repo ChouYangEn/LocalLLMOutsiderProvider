@@ -9,7 +9,15 @@ import threading
 import httpx
 
 from ..config import Backend, ConfigHolder, model_allowed
-from .base import BackendAdapter, BackendError, ModelInfo, ModelNotFound, OpenAICompatAdapter, find_model
+from .base import (
+    BackendAdapter,
+    BackendError,
+    LMStudioAdapter,
+    ModelInfo,
+    ModelNotFound,
+    OpenAICompatAdapter,
+    find_model,
+)
 from .ollama import OllamaAdapter
 
 log = logging.getLogger("llmop.backends")
@@ -20,6 +28,8 @@ MISS_REFRESH_AGE = 2.0  # on a routing miss, re-list models older than this (new
 def make_adapter(backend: Backend, client: httpx.AsyncClient) -> BackendAdapter:
     if backend.type == "ollama":
         return OllamaAdapter(backend, client)
+    if backend.type == "lmstudio":
+        return LMStudioAdapter(backend, client)
     return OpenAICompatAdapter(backend, client)
 
 

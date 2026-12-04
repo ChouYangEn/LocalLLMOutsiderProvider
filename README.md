@@ -9,7 +9,8 @@
 
 交付物：
 
-1. **伺服器**（`llmop serve`）：管理頁＋API＋（可選）worker，跑在有 GPU 的那台電腦上。**只有一個啟動指令。**
+1. **伺服器**（`llmop serve`）：管理頁＋API＋內建的解密端（加密 key 用；解密端以前叫 worker），跑在有 GPU 的那台電腦上。
+   **只有一個啟動指令**，同一台電腦不用另外開任何程式。
 2. **用戶端外掛**（`llmop client`）：只有**加密模式**才需要，裝在使用者的電腦上。直連（明文）模式的使用者什麼都不用裝，
    用任何 OpenAI 相容工具即可。
 3. **SDK**（`llmop.sdk`）：給別的程式用，處理 API 連結、API key 與加解密，只要 `[sdk]`（httpx＋cryptography）。
@@ -34,7 +35,7 @@
 | 入口 | 位址 | 誰用 | 有什麼 |
 |---|---|---|---|
 | 本機（永遠開著） | `http://127.0.0.1:8781/` | 只有管理員（這台電腦） | 管理頁（API key、上限、用量、通道開關、設定）、`/admin/api/...`、`http://127.0.0.1:8781/v1`（`server.local_keyless: true` 時免 key） |
-| 公開 API | 本機 `127.0.0.1:8782` → 通道的 `https://<api 主機>/<秘密路徑>` | 程式 | `/v1/*`（明文直連）、`/e2e/v1/*`（加密）、`/worker/ws`（遠端 worker）；**一律要 API key** |
+| 公開 API | 本機 `127.0.0.1:8782` → 通道的 `https://<api 主機>/<秘密路徑>` | 程式 | `/v1/*`（明文直連）、`/e2e/v1/*`（加密）、`/worker/ws`（遠端解密端）；**一律要 API key** |
 
 - 秘密路徑是門牌，API key 另外帶（`Authorization: Bearer sk-llop-…`）。路徑不對一律 404。
 - 通道只指向 8782；8781 **沒有任何通道指向它**，而且會拒絕帶轉送標頭的請求。
@@ -61,11 +62,11 @@
 | `Start-With-Tunnel.bat` | 等於 `Start.bat --tunnel`，另外檢查並協助安裝 cloudflared |
 | `Rotate-API-Link.bat` | 更換 API 連結（可加 `--change-host`、`--grace 600`） |
 | `Check.bat` | 檢查設定與 LLM 連線 |
-| `Start-Worker.bat` | 加密模式：只跑 worker 的另一台電腦 |
+| `Start-Worker.bat` | 加密模式：只跑解密端的另一台電腦 |
 | `Start-Client-Proxy.bat` | 加密模式：使用者那一側的本機代理 |
 | `Command-Prompt.bat` | 可以直接打 `llmop …` 指令的視窗 |
 
-> **警告：資料夾裡的 `data\` 含私鑰。** 資料庫（API key 雜湊、用量）在 `data\`，worker 與用戶端的**私鑰**在
+> **警告：資料夾裡的 `data\` 含私鑰。** 資料庫（API key 雜湊、用量）在 `data\`，解密端與用戶端的**私鑰**在
 > `data\llmop_home\`。不要上傳、分享、放進雲端同步資料夾；更新版本時把 `config.yaml` 與整個 `data\` 複製到新資料夾。
 
 ### 已經有 Python（3.11 以上）
@@ -92,7 +93,7 @@ LM Studio 的埠號以 LM Studio 自己顯示的為準（預設 1234，也可能
 不填會用預設值，之後 `llmop check` 連不上就是埠號不對。通道：管理頁的開關、`llmop tunnel on`／`llmop tunnel off`（對執行中的 llmop），
 或啟動時 `llmop serve --tunnel`／`--no-tunnel`（只影響這一次）。`[server]` 是伺服器本體；
 `[secure]` 是加密模式要的套件，只用直連可以省略。
-worker 與用戶端的私鑰放在 `$LLMOP_HOME`（預設 `~/.llmop`），同樣不能外流。
+解密端與用戶端的私鑰放在 `$LLMOP_HOME`（預設 `~/.llmop`），同樣不能外流。
 
 ### 啟動後換後端、換模型（不用重啟）
 
@@ -110,21 +111,23 @@ client = OpenAI(base_url="https://<api 主機>/<秘密路徑>/v1", api_key="sk-l
 print(client.chat.completions.create(model="any", messages=[{"role": "user", "content": "你好"}]).choices[0].message.content)
 ```
 
-端點：`GET /v1/models`（這把 key 能用的模型；設了 `model` 時只有那一筆）、`POST /v1/chat/completions`、`POST /v1/completions`、`POST /v1/embeddings`、`GET /v1/me`
+端點：`GET /v1/models`（這把 key 能用的模型；設了 `model` 時只有那一筆；後端知道時帶 `context_length`，LM Studio 是**目前載入**的 context）、`POST /v1/chat/completions`、`POST /v1/completions`、`POST /v1/embeddings`、`GET /v1/me`
 （這把 key 的等級、上限、剩餘量與冷卻時間）。錯誤格式跟 OpenAI 一樣，429 會帶 `Retry-After` 與 `x-ratelimit-*`。
 直連的內容閘道與 Cloudflare 都看得到。
 
 ### 加密模式
 
-內容在使用者的電腦上加密，只有 worker 解得開；閘道與 Cloudflare 只看得到中繼資料。
+內容在使用者的電腦上加密，只有解密端解得開；閘道與 Cloudflare 只看得到中繼資料。
 
-1. 伺服器的 `config.yaml` 設 `roles: [gateway, worker]`，執行一次 `llmop worker init`，確認 `~/.llmop/worker/config.json`
-   （免安裝版是 `data\llmop_home\worker\config.json`）的 `backends` 指向你的 LLM，重新啟動 `llmop serve`。
-   worker 也可以放在另一台電腦（`Start-Worker.bat` 或 `llmop worker run`），步驟見 [docs/secure/DEPLOY.md](docs/secure/DEPLOY.md)。
-2. 記下 worker 的指紋（`llmop worker show-key`，管理頁的 worker 區也看得到），用閘道以外的管道交給使用者。
+1. **同一台電腦什麼都不用做**：`llmop init`（有 `[secure]` 時）已經把內建的解密端開好（`roles: [gateway, decryptor]`、金鑰、
+   後端**沿用 `config.yaml`**）。舊安裝在管理頁「連線 → 解密端」打開開關即可；改了設定會自動重新載入，不用重開 `llmop serve`。
+   解密端公布 0 個模型、跟閘道接不同的模型軟體時，啟動視窗與管理頁都會紅字警告並給一鍵修正。
+   模型在另一台電腦時，才在那台跑 `llmop decryptor init --backend-type … --backend-url … --gateway-url wss://<API 連結>/worker/ws`
+   ＋ `llmop decryptor run --reg-token …`（免安裝版 `Start-Worker.bat`），見 [docs/GETTING_STARTED_PLAIN.md](docs/GETTING_STARTED_PLAIN.md) 第 5 節。
+2. 記下解密端的指紋（管理頁「連線 → 解密端」卡可以複製；或 `llmop decryptor show-key`），用閘道以外的管道交給使用者。
 3. 使用者：`llmop client prepare --profile home` 印出簽章公鑰 → 交給你 → 你在管理頁建立 key，「加密」選「必須加密」
    （`encryption: required`）並貼上公鑰 → 把 API 連結與 key 交給使用者 →
-   `llmop client add --profile home --api-link <API 連結> --fingerprint <worker 指紋>`。
+   `llmop client add --profile home --api-link <API 連結> --fingerprint <解密端指紋>`。
    舊的單一設定檔＋代理（`llmop client keygen`、`llmop client proxy`）也照樣可用。
 4. 程式用 SDK，或指向代理 `http://127.0.0.1:8788/v1`。
 
@@ -199,7 +202,7 @@ pip install "localllm-outsider-provider[sdk] @ https://github.com/ChouYangEn0401
 使用者先在自己的電腦用終端機建一個設定檔（key 是提示輸入）：
 
 - 加密：`llmop client prepare --profile home`（印出簽章公鑰，交給管理員建立「必須加密」的 key）→
-  `llmop client add --profile home --api-link https://<api 主機>/<秘密路徑> --fingerprint <worker 指紋>`。
+  `llmop client add --profile home --api-link https://<api 主機>/<秘密路徑> --fingerprint <解密端指紋>`。
 - 明文：`llmop client add-plain --profile tiny --api-link https://<api 主機>/<秘密路徑>`。
 
 程式裡：
@@ -232,7 +235,7 @@ API 連結換了會回 `link_changed`（「API 連結已更換，請向服務提
 | 指令 | 用途 |
 |---|---|
 | `llmop init` | 建立 `config.yaml` 和管理頁密碼（`--backend-type`、`--backend-url`、`--model`） |
-| `llmop serve` | 唯一的啟動指令（`--tunnel`／`--no-tunnel`、`--worker`／`--no-worker`、`--open`） |
+| `llmop serve` | 唯一的啟動指令（`--tunnel`／`--no-tunnel`、`--decryptor`／`--no-decryptor`、`--open`） |
 | `llmop set-password` | 改管理頁密碼 |
 | `llmop check` | 檢查設定和 LLM 是否連得上 |
 | `llmop keys` / `llmop create-key NAME` / `llmop set-key` / `llmop revoke-key ID` | 管理 API key（跟管理頁一樣） |
@@ -240,7 +243,7 @@ API 連結換了會回 `link_changed`（「API 連結已更換，請向服務提
 | `llmop tunnel on` / `off` / `status` | 開關執行中 llmop 的通道 |
 | `llmop tunnel show-api` / `llmop tunnel rotate-api` | 看、更換 API 連結 |
 | `llmop audit exposure` / `llmop audit canary` | 對外公開前的自我檢查：該擋的都擋住、對話內容沒有進資料或紀錄（[docs/CLI.md](docs/CLI.md)） |
-| `llmop worker init` / `llmop worker run` | 加密模式的 worker |
+| `llmop decryptor init` / `llmop decryptor run` | 加密模式的解密端 |
 | `llmop client keygen` / `llmop client proxy` | v0.2 的舊用戶端（單一設定檔＋本機代理）；新的設定檔用下一列的 `prepare` |
 | `llmop client prepare` / `add` / `add-plain` / `profiles` / `set-link` / `pin` / `self-check` / `forget` | SDK 的設定檔（[docs/SDK.md](docs/SDK.md)） |
 
@@ -255,7 +258,11 @@ API 連結換了會回 `link_changed`（「API 連結已更換，請向服務提
 - **不要把 LLM 伺服器（11434、1234，或你的 LM Studio 埠號）或本機入口（8781）對外。** 只用 llmop 自己的通道。
 - **`image_url` 沒有過濾（排在 v0.3 之後處理）。** 閘道原樣轉送訊息裡的 `image_url`；如果你的後端（例如 vLLM、部分 LM Studio
   版本）會自己去下載網址，持有 key 的人就能讓後端去連你內網的網址（SSRF）。請用不會抓遠端圖片的後端，或只發 key 給信任的人。
-- **更換 API 連結後，別台電腦的 worker 要改設定。** 它們的 `gateway_url` 是 `wss://<API 連結>/worker/ws`；經由舊連結連入的 worker 在舊連結失效時會被切斷（本機的 worker 不受影響）。
+- **快速通道的網址每次重開（含斷線自動重連）都會換主機名稱**，秘密路徑不變。管理頁複製過網址之後，網址一換就會紅字提醒；
+  用戶端 `llmop client set-link` 換上新的即可，key 與指紋不用動。要固定網址請用具名通道（`tunnel.mode: named`）。
+- **設定去哪改**：管理頁「設定」與「連線」，存檔就生效；只有連接埠（`listeners`）與資料夾（`server.data_dir`）要重開 `llmop serve`，
+  管理頁會提醒。完整表格見 [docs/GETTING_STARTED_PLAIN.md](docs/GETTING_STARTED_PLAIN.md) 5.7。
+- **更換 API 連結後，別台電腦的解密端要改設定。** 它們的 `gateway_url` 是 `wss://<API 連結>/worker/ws`；經由舊連結連入的解密端在舊連結失效時會被切斷（本機的解密端不受影響）。
 - Docker 檔案還沒有為 v0.4 更新（[docs/HANDOFF.md](docs/HANDOFF.md)）。
 
 ## 安全邊界
@@ -264,19 +271,19 @@ API 連結換了會回 `link_changed`（「API 連結已更換，請向服務提
 
 > **安全邊界**
 >
-> 本系統的端對端加密保護的是「內容」：對話訊息、工具定義與模型的回覆，從用戶端加密後才送出，只有持有 worker 私鑰的那台機器能解開。閘道（gateway）的營運者、閘道的紀錄檔、Cloudflare 以及網路路徑上的任何人，都看不到內容，也無法竄改而不被發現。
+> 本系統的端對端加密保護的是「內容」：對話訊息、工具定義與模型的回覆，從用戶端加密後才送出，只有持有解密端私鑰的那台機器能解開。閘道（gateway）的營運者、閘道的紀錄檔、Cloudflare 以及網路路徑上的任何人，都看不到內容，也無法竄改而不被發現。
 >
 > 以下是本系統**不**保護、也無法保護的部分：
 >
 > - **直連（明文）的請求。** 送到 `/v1`（API 連結或本機入口）的請求沒有端對端加密，閘道與 Cloudflare 都看得到內容。只有經用戶端外掛送到 `/e2e/v1` 的請求受上面的保護；要讓一把 key 只能加密使用，建立時選「必須加密」（`encryption: required`）。
-> - **worker 機器本身。** 模型必須看到明文才能推論。能控制 worker 機器的人（或該機器上的惡意程式）看得到全部內容。請只把請求送給你信任的 worker。閘道與 worker 在同一台機器時（`roles: [gateway, worker]`），閘道的營運者也就看得到內容。
-> - **中繼資料。** 閘道與 Cloudflare 看得到：哪一把 API 金鑰、哪個模型、哪一台 worker、什麼時候、`max_tokens`、用掉的 token 數，以及密文大小（以 1 KiB 為單位）。
-> - **請求沒有前向保密。** 請求是用 worker 的長期公鑰加密的。若有人先錄下密文，日後又取得該 worker 的私鑰，就能解開當時錄下的請求。多輪對話的請求裡會帶著先前的回覆，所以那些回覆也會跟著曝光。回覆本身用一次性金鑰加密，單獨來看不受長期金鑰外洩影響。請定期輪替 worker 金鑰並刪除舊私鑰。
-> - **金鑰的來源。** 用戶端必須用 worker 主控台顯示的指紋來釘選公鑰。若直接相信閘道提供的公鑰，惡意的閘道可以換成自己的金鑰。
+> - **解密端機器本身。** 模型必須看到明文才能推論。能控制解密端機器的人（或該機器上的惡意程式）看得到全部內容。請只把請求送給你信任的解密端。閘道與解密端在同一台機器時（`roles: [gateway, decryptor]`），閘道的營運者也就看得到內容。
+> - **中繼資料。** 閘道與 Cloudflare 看得到：哪一把 API 金鑰、哪個模型、哪一台解密端、什麼時候、`max_tokens`、用掉的 token 數，以及密文大小（以 1 KiB 為單位）。
+> - **請求沒有前向保密。** 請求是用解密端的長期公鑰加密的。若有人先錄下密文，日後又取得該解密端的私鑰，就能解開當時錄下的請求。多輪對話的請求裡會帶著先前的回覆，所以那些回覆也會跟著曝光。回覆本身用一次性金鑰加密，單獨來看不受長期金鑰外洩影響。請定期輪替解密端金鑰並刪除舊私鑰。
+> - **金鑰的來源。** 用戶端必須用解密端主控台顯示的指紋來釘選公鑰。若直接相信閘道提供的公鑰，惡意的閘道可以換成自己的金鑰。
 > - **可用性。** 閘道或 Cloudflare 可以丟棄、延遲請求，本系統不防阻斷服務。
-> - **被入侵的閘道可以佔用 worker 的運算資源**（除非 worker 設定了 `pinned_clients`），但仍然讀不到任何人的內容。
+> - **被入侵的閘道可以佔用解密端的運算資源**（除非解密端設定了 `pinned_clients`），但仍然讀不到任何人的內容。
 >
-> 用戶端與 worker 的時鐘誤差必須在五分鐘以內，否則請求會被當成過期而拒絕。
+> 用戶端與解密端的時鐘誤差必須在五分鐘以內，否則請求會被當成過期而拒絕。
 
 ## 開發
 

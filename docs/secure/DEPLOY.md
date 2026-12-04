@@ -4,6 +4,8 @@
 > v0.4 請看 [docs/GETTING_STARTED_PLAIN.md](../GETTING_STARTED_PLAIN.md)（人話總覽）與 [docs/TUTORIAL.md](../TUTORIAL.md)。
 > 本文保留作為歷史參考，內文沒有更新。
 
+> **名詞**：本文的 **worker** 就是現在的**解密端（decryptor）**（`src/llmop/terms.py`）。協定的訊框、欄位、`/worker/ws` 路徑與資料夾 `$LLMOP_HOME/worker/` 都沿用舊名，沒有改。
+
 本文件一步步說明怎麼把加密模式的三個角色跑起來，以及每一步要確認什麼。系統的樣子與安全邊界見 [README](README.md)，
 線路格式見 [PROTOCOL.md](PROTOCOL.md)，密碼設計見 [SECURITY.md](SECURITY.md)。直連（明文）、帳號、等級與通道的設定見
 [專案 README](../../README.md)。

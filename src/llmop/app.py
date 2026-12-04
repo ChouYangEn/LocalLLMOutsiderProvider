@@ -55,6 +55,8 @@ class AppState:
     tunnels: dict = field(default_factory=dict)  # {"api": TunnelManager} while it exists
     tunnel_ctl: "object | None" = None  # llmop.tunnelctl.TunnelControl
     secure_router: "object | None" = None  # the one secure router (shared hub)
+    decryptor: "object | None" = None  # llmop.decryptor.DecryptorControl (set by the node)
+    boot: dict = field(default_factory=dict)  # start-only settings the node runs with
 
     @property
     def config(self) -> Config:

@@ -217,6 +217,7 @@ strong { font-weight: 650; }
 .subsection { display: grid; gap: var(--s2); padding-top: var(--s4); border-top: 1px solid var(--border); }
 .subsection-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--s3); flex-wrap: wrap; }
 .meta-list { margin: 0; padding-left: 18px; }
+.crit-text { color: var(--crit-text); font-weight: 550; }
 .inline-status { display: flex; align-items: center; gap: var(--s3); color: var(--text-2); padding: var(--s3) 0; }
 .details { border-top: 1px solid var(--border); padding-top: var(--s3); }
 .details summary { cursor: pointer; color: var(--text-2); font-weight: 550; }

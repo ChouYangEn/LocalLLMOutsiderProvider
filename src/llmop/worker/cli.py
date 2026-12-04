@@ -1,6 +1,8 @@
-"""`llmop worker` 命令列：init、show-key、rotate-key、prune-keys、run。
+"""`llmop decryptor` 命令列（舊名 `llmop worker`，仍可使用）：init、show-key、rotate-key、prune-keys、run。
 
-主控台印出的 key_id 與公鑰，才是用戶端釘選的依據（docs/SECURITY.md）。
+解密端（decryptor）握有解密私鑰：跑在模型旁邊，替加密請求解密、叫模型、把回覆加密送回。
+同一台電腦時 `llmop serve` 會內建一個，通常不用這些指令；模型在別台電腦時才在那台跑 `run`。
+主控台印出的 key_id（指紋）與公鑰，才是用戶端釘選的依據（docs/secure/SECURITY.md）。
 """
 
 from __future__ import annotations
@@ -12,8 +14,16 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from llmop import paths
-from llmop.worker.config import ConfigError, default_config, load_config
+from llmop import paths, terms
+from llmop.worker.config import (
+    FOLLOW_GATEWAY,
+    ConfigError,
+    check_backend_url,
+    check_gateway_url,
+    default_config,
+    load_config,
+    read_raw,
+)
 from llmop.worker.keystore import (
     KeyStore,
     KeyStoreError,
@@ -26,6 +36,13 @@ from llmop.worker.keystore import (
     save_keys,
 )
 from llmop.worker.link import LinkStopped, serve
+
+CMD = f"llmop {terms.DECRYPTOR_COMMAND}"
+ZH = terms.DECRYPTOR_ZH
+#: config.yaml backend types → the decryptor's kinds (LM Studio, vLLM, llama.cpp speak OpenAI)
+BACKEND_TYPES = {"ollama": "ollama", "lmstudio": "openai", "vllm": "openai", "llamacpp": "openai",
+                 "openai": "openai"}
+DEFAULT_PORTS = {"ollama": 11434, "lmstudio": 1234, "vllm": 8000, "llamacpp": 8080, "openai": 8000}
 
 
 def _files(home: Path) -> tuple[Path, Path, Path]:
@@ -43,25 +60,82 @@ def _print_key(key: WorkerKey, title: str) -> None:
 def _require_keys(path: Path) -> KeyStore:
     store = load_keys(path)
     if store is None:
-        raise KeyStoreError(f"找不到 {path}；請先執行 llmop worker init")
+        raise KeyStoreError(f"找不到 {path}；請先執行 {CMD} init")
     return store
 
 
+def _own_backend(args: argparse.Namespace) -> list[dict] | None:
+    """--backend-type / --backend-url → the decryptor's backends list (None = not given)."""
+    btype, url = getattr(args, "backend_type", None), getattr(args, "backend_url", None)
+    if not (btype or url):
+        return None
+    btype = (btype or "ollama").lower()
+    url = (url or f"http://127.0.0.1:{DEFAULT_PORTS[btype]}").rstrip("/")
+    if url.endswith("/v1"):
+        url = url[:-3]
+    return [{"kind": BACKEND_TYPES[btype], "base_url": check_backend_url(url)}]
+
+
+def _follow_note(config_yaml: Path | None) -> str:
+    from llmop.decryptor import describe_backends, follow_from_file
+
+    follow = follow_from_file(config_yaml)
+    if follow:
+        return f"沿用 {config_yaml} 的後端（目前是 {describe_backends(follow)}）"
+    return f"沿用 {config_yaml} 的後端"
+
+
 def cmd_init(args: argparse.Namespace, home: Path) -> int:
+    from llmop.decryptor import find_config_yaml
+
     config_path, keys_path, _ = _files(home)
     store, created = init_keys(keys_path)
     print(f"已建立金鑰檔 {keys_path}（權限 0600）。" if created else f"金鑰檔 {keys_path} 已存在，沒有變更。")
-    _print_key(store.current_key(), "目前的金鑰（請把 key_id 與 public_key 釘選到用戶端設定）：")
+    _print_key(store.current_key(), "目前的金鑰（key_id 就是指紋；用戶端用它釘選這台解密端）：")
+    own = _own_backend(args)
+    given_url = getattr(args, "gateway_url", None)
+    follow_gateway = bool(getattr(args, "follow_gateway", False))
+    gateway_url = check_gateway_url(given_url) if given_url else None
+    config_yaml = find_config_yaml(getattr(args, "config", None))
     if config_path.exists():
-        print(f"設定檔 {config_path} 已存在，沒有變更。")
+        changed = []
+        if own is not None or follow_gateway or gateway_url:
+            raw = read_raw(config_path)
+            if own is not None:
+                raw["backends"] = own
+                changed.append(f"backends（{own[0]['kind']} {own[0]['base_url']}）")
+            elif follow_gateway:
+                raw["backends"] = FOLLOW_GATEWAY
+                changed.append("backends（" + (_follow_note(config_yaml) if config_yaml else "沿用閘道的後端") + "）")
+            if gateway_url:
+                raw["gateway_url"] = gateway_url
+                changed.append("gateway_url")
+            paths.write_json(config_path, raw, secret=True)
+        if changed:
+            print(f"已更新設定檔 {config_path}：{'、'.join(changed)}。")
+            print("  內建在 llmop serve 裡的解密端會自動重新載入；獨立執行的請重新啟動 "
+                  f"{CMD} run。")
+        else:
+            print(f"設定檔 {config_path} 已存在，沒有變更。")
+        return 0
+    if own is not None:
+        backends, note = own, f"後端：{own[0]['kind']} {own[0]['base_url']}"
+    elif config_yaml is not None or follow_gateway:
+        backends, note = FOLLOW_GATEWAY, _follow_note(config_yaml) if config_yaml else "沿用閘道的後端"
     else:
-        # 設定檔可能放後端的 api_key，所以也用 0600。
-        paths.write_json(config_path, default_config(), secret=True)
-        print(f"已建立設定檔 {config_path}；請確認 gateway_url 與 backends 後再執行 llmop worker run。")
-        print("  gateway_url 預設是同一台電腦的閘道（ws://127.0.0.1:8781/worker/ws，"
-              "config 的 listeners.local）。")
-        print("  在別台電腦上請改成 wss://<API 連結>/worker/ws（API 連結含秘密路徑，"
-              "在本機控制台或 llmop tunnel show-api 查看；更換 API 連結後要跟著改）。")
+        backends, note = None, ("後端用預設的本機 Ollama（http://127.0.0.1:11434）；用 LM Studio 等其他軟體請加 "
+                                "--backend-type lmstudio --backend-url http://127.0.0.1:<埠號> 再執行一次")
+    # 設定檔可能放後端的 api_key，所以也用 0600。
+    paths.write_json(config_path, default_config(backends, gateway_url), secret=True)
+    print(f"已建立設定檔 {config_path}；{note}。")
+    if gateway_url:
+        print(f"  gateway_url：{gateway_url[:16]}…（連到別台電腦的閘道）。第一次啟動：{CMD} run --reg-token llmop_reg_…")
+    else:
+        print("  同一台電腦：不用另外啟動，llmop serve 內建的解密端會用這些設定（config.yaml 的 roles 要有 decryptor；"
+              "llmop init 會設好，管理頁「連線」也能一鍵開啟）。")
+        print(f"  別台電腦：再執行 {CMD} init --gateway-url wss://<API 連結>/worker/ws "
+              "--backend-type <類型> --backend-url http://127.0.0.1:<埠號>，然後 "
+              f"{CMD} run --reg-token llmop_reg_…")
     return 0
 
 
@@ -79,8 +153,9 @@ def cmd_rotate_key(args: argparse.Namespace, home: Path) -> int:
     store = rotate(_require_keys(keys_path))
     save_keys(keys_path, store)
     _print_key(store.current_key(), "已產生新的目前金鑰：")
-    print("舊金鑰仍會被接受，直到執行 llmop worker prune-keys。")
-    print("請更新用戶端的釘選值，並重新啟動執行中的 worker，閘道才會看到新金鑰。")
+    print(f"舊金鑰仍會被接受，直到執行 {CMD} prune-keys。")
+    print("請把新指紋給用戶端（llmop client pin）。內建在 llmop serve 裡的解密端會自動換上新金鑰；"
+          f"獨立執行的請重新啟動 {CMD} run，閘道才會看到新金鑰。")
     return 0
 
 
@@ -103,19 +178,26 @@ def cmd_prune_keys(args: argparse.Namespace, home: Path) -> int:
             print("已取消，沒有刪除任何金鑰。")
             return 1
     save_keys(keys_path, prune(store))
-    print(f"已刪除 {len(old)} 把舊金鑰。請重新啟動執行中的 worker 讓變更生效。")
+    print(f"已刪除 {len(old)} 把舊金鑰。內建的解密端會自動重新載入；獨立執行的請重新啟動 {CMD} run。")
     return 0
 
 
 def cmd_run(args: argparse.Namespace, home: Path) -> int:
+    from llmop.decryptor import find_config_yaml, follow_from_file
+
     config_path, keys_path, state_path = _files(home)
-    config = load_config(config_path)
+    raw = read_raw(config_path)
+    follow = None
+    if raw.get("backends") == FOLLOW_GATEWAY:
+        follow = follow_from_file(find_config_yaml(getattr(args, "config", None)))
+    config = load_config(config_path, follow)
     store = _require_keys(keys_path)
-    _print_key(store.current_key(), "目前的金鑰（用戶端應釘選這個值）：")
-    reg_token = args.reg_token
+    _print_key(store.current_key(), "目前的金鑰（用戶端應釘選這個指紋）：")
+    reg_token = getattr(args, "reg_token", None)
     if load_state(state_path) is None:
         if not reg_token:
-            print("這台 worker 尚未註冊：第一次執行請加上 --reg-token（向閘道管理員索取）。", file=sys.stderr)
+            print(f"這台{ZH}尚未註冊：第一次執行請加上 --reg-token（向閘道管理員索取：管理頁「設定 › 解密端」→ 新增）。"
+                  "同一台電腦不用這樣做：llmop serve 內建的解密端會自己註冊。", file=sys.stderr)
             return 1
     elif reg_token:
         print("已經註冊過（state.json 存在），忽略 --reg-token。")
@@ -125,10 +207,10 @@ def cmd_run(args: argparse.Namespace, home: Path) -> int:
     try:
         asyncio.run(serve(config, store, home, reg_token))
     except LinkStopped as exc:
-        print(f"worker 已停止：{exc}", file=sys.stderr)
+        print(f"{ZH}已停止：{exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
-        print("worker 已停止。")
+        print(f"{ZH}已停止。")
     return 0
 
 
@@ -141,22 +223,38 @@ COMMANDS = {
 }
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="llmop worker", description="在本機 LLM 伺服器旁執行的 worker。")
+def build_parser(prog: str = CMD) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog=prog,
+        description=f"{ZH}（decryptor）：握有解密私鑰，替加密請求解密、呼叫本機模型。"
+                    "同一台電腦時 llmop serve 已內建，通常不用這些指令；模型在別台電腦時才在那台執行 run。")
     sub = parser.add_subparsers(dest="command", required=True, metavar="<命令>")
-    sub.add_parser("init", help="建立第一把金鑰與設定範本，並印出 key_id 與公鑰")
-    sub.add_parser("show-key", help="印出目前與仍然接受的金鑰")
+    init = sub.add_parser("init", help="建立金鑰（指紋）與設定檔；已存在的不會被換掉")
+    init.add_argument("--backend-type", choices=sorted(BACKEND_TYPES),
+                      help="這台電腦的模型軟體（別台電腦用；同一台電腦預設沿用 config.yaml）")
+    init.add_argument("--backend-url", metavar="URL", help="模型軟體的網址，例如 http://127.0.0.1:1234")
+    init.add_argument("--gateway-url", metavar="URL",
+                      help="別台電腦的閘道：wss://<API 連結>/worker/ws（同一台電腦不用填）")
+    init.add_argument("--follow-gateway", action="store_true",
+                      help="把設定檔的 backends 改成沿用閘道 config.yaml 的後端")
+    init.add_argument("--config", "-c", metavar="PATH",
+                      help="閘道的 config.yaml（預設 $LLMOP_CONFIG 或目前資料夾的 config.yaml）")
+    sub.add_parser("show-key", help="印出目前與仍然接受的金鑰（key_id 就是指紋）")
     sub.add_parser("rotate-key", help="產生新金鑰並設為目前金鑰")
     prune_parser = sub.add_parser("prune-keys", help="刪除目前金鑰以外的所有舊私鑰")
     prune_parser.add_argument("--yes", action="store_true", help="不再詢問確認")
-    run_parser = sub.add_parser("run", help="連到閘道並開始服務")
-    run_parser.add_argument("--reg-token", metavar="TOKEN", help="第一次執行時的註冊權杖（llmop_reg_…）")
+    run_parser = sub.add_parser("run", help="連到閘道並開始服務（模型在別台電腦時用）")
+    run_parser.add_argument("--reg-token", metavar="TOKEN", help="第一次執行時的註冊碼（llmop_reg_…）")
+    run_parser.add_argument("--config", "-c", metavar="PATH",
+                            help='backends 是 "gateway" 時讀這份 config.yaml（預設 $LLMOP_CONFIG 或 ./config.yaml）')
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-    home = paths.home("worker")
+def main(argv: list[str] | None = None, *, invoked_as: str = terms.DECRYPTOR_COMMAND) -> int:
+    if invoked_as != terms.DECRYPTOR_COMMAND:
+        print(terms.renamed_notice(), file=sys.stderr)
+    args = build_parser(f"llmop {invoked_as}").parse_args(argv)
+    home = paths.home(terms.LEGACY_NAME)  # the folder keeps its old name ($LLMOP_HOME/worker)
     try:
         return COMMANDS[args.command](args, home)
     except (ConfigError, KeyStoreError) as exc:

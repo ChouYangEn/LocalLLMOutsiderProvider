@@ -8,12 +8,14 @@
 * the tunnel to ``public`` - a runtime switch (:class:`~llmop.tunnelctl.TunnelControl`):
   on at start when ``--tunnel`` is given, or (without ``--tunnel``/``--no-tunnel``)
   when the admin page last left it on, or else when ``tunnel.enabled`` is true;
-* when ``roles`` has ``worker``: B's worker in-process, connected to the local
-  listener over loopback (``ws://127.0.0.1:<local>/worker/ws``);
+* when ``roles`` has the decryptor (``worker`` / ``decryptor``): the built-in decryptor
+  in-process, connected to the local listener over loopback
+  (``ws://127.0.0.1:<local>/worker/ws``); :class:`~llmop.decryptor.DecryptorControl`
+  restarts it when config.yaml, its config.json or its keys change;
 * startup checks (slots vs. the backends' parallel requests, context splitting).
 
 Shutdown (Ctrl+C, SIGTERM or :meth:`Node.request_stop`): the servers finish their
-requests, the worker task is cancelled, the tunnel is stopped, the database closed.
+requests, the decryptor task is cancelled, the tunnel is stopped, the database closed.
 """
 
 from __future__ import annotations
@@ -26,7 +28,6 @@ import signal
 import socket
 import threading
 import time
-from dataclasses import replace
 from typing import Any, Callable
 
 from . import __version__
@@ -167,7 +168,10 @@ class Node:
             tunnel_factory = TunnelManager
         self.tunnel_factory = tunnel_factory
         self.servers: list[_Server] = []
-        self.worker_task: asyncio.Task | None = None
+        self.worker_task: asyncio.Task | None = None  # the built-in decryptor's task
+        self.decryptor: Any = None  # llmop.decryptor.DecryptorControl
+        self._problems_said: set[str] = set()
+        self._problems_at = 0.0
         self.watch_task: asyncio.Task | None = None
         self._stop = asyncio.Event()
         self._stopped = False
@@ -230,8 +234,16 @@ class Node:
             await self._wait_started()
             self.watch_task = asyncio.create_task(self._watch(), name="llmop-watch")
             self._start_tunnel()
-        if self.run_worker:
-            self.worker_task = self._start_worker()
+        self._boot_info()
+        if self.gateway or self.run_worker:
+            from .decryptor import DecryptorControl
+
+            self.decryptor = DecryptorControl(
+                state, local_port=lambda: self.cfg.listeners.local, gateway=self.gateway,
+                forced=self.want_worker, out=self.out)
+            state.decryptor = self.decryptor
+            self.decryptor.sync(force=True)
+            self.worker_task = self.decryptor.task
         self._banner()
 
     async def _wait_started(self) -> None:
@@ -244,6 +256,39 @@ class Node:
             if all(s.started for s in self.servers):
                 return
             await asyncio.sleep(0.02)
+
+    def _boot_info(self) -> None:
+        """What only takes effect at start (the admin page compares it with config.yaml
+        and says "restart llmop" when they differ)."""
+        cfg = self.cfg
+        try:
+            self.state.boot = {"listeners": {"local": cfg.listeners.local,
+                                             "public": cfg.listeners.public},
+                               "data_dir": str(cfg.data_path)}
+        except Exception:
+            pass
+
+    def check_decryptor(self, now: float | None = None) -> None:
+        """Every few seconds: print each problem of the encrypted route once (again
+        after it was fixed and came back). The admin page shows the same list."""
+        now = time.monotonic() if now is None else now
+        if now - self._problems_at < 5.0:
+            return
+        self._problems_at = now
+        from .decryptor import summary
+
+        try:
+            problems = summary(self.state)["problems"]
+        except Exception as exc:
+            log.debug("decryptor check failed: %s", type(exc).__name__)
+            return
+        codes = set()
+        for p in problems:
+            key = f"{p['code']}:{p['console']}"
+            codes.add(key)
+            if key not in self._problems_said:
+                self.out(f"WARNING: {p['console']}  (details and a fix: admin page > Connection)")
+        self._problems_said = codes
 
     def _clear_stale_urls(self) -> None:
         from .tunnel import clear_stale_public_url
@@ -283,8 +328,9 @@ class Node:
 
                 # The new link itself is not printed here (this output often ends up in
                 # a log file); it is in the local console and `llmop tunnel show-api`.
-                self.out("API link changed. Remote workers need gateway_url = "
-                         "wss://<new API link>/worker/ws (see the local console or "
+                self.out("API link changed. Clients need the new link (llmop client "
+                         "set-link); decryptors on other computers need gateway_url = "
+                         "wss://<new API link>/worker/ws (see the admin page or "
                          "llmop tunnel show-api).")
                 self.out(f"REMINDER: {REMOTE_WORKER_REMINDER}")
         hub = getattr(state, "hub", None)
@@ -292,7 +338,7 @@ class Node:
             now = time.time()
             closed = hub.disconnect_stale_gates(lambda h: gates.allows_hash(h, now))
             for conn in closed:
-                self.out(f"WARNING: worker '{conn.name}' was connected through the old API "
+                self.out(f"WARNING: decryptor '{conn.name}' was connected through the old API "
                          "link and has been disconnected; update its gateway_url.")
         if getattr(state, "scheduler", None) is not None:
             from .app import sync_scheduler
@@ -341,53 +387,19 @@ class Node:
                 self.check_api_link()
             except Exception as exc:
                 log.warning("api link check failed: %s", type(exc).__name__)
+            if self.decryptor is not None:
+                try:
+                    self.decryptor.sync()
+                    self.worker_task = self.decryptor.task or self.worker_task
+                    self.check_decryptor()
+                except Exception as exc:
+                    log.warning("decryptor check failed: %s", type(exc).__name__)
             if any(s.task.done() for s in self.servers):
                 log.error("a listener stopped unexpectedly; shutting down")
                 self._stop.set()
                 return
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self._stop.wait(), 1.0)
-
-    # ------------------------------------------------------------ worker
-    def _start_worker(self) -> asyncio.Task | None:
-        try:
-            from . import paths
-            from .worker.config import ConfigError as WorkerConfigError
-            from .worker.config import load_config as load_worker_config
-            from .worker.keystore import load_keys, load_state
-            from .worker.link import LinkStopped, serve
-        except ImportError:
-            self.out(f"WARNING: roles has 'worker' but the secure extra is missing: {SECURE_HINT}")
-            return None
-        if not self.gateway:
-            self.out("WARNING: roles has 'worker' without 'gateway'; run the worker against a "
-                     "remote gateway with:  llmop worker run")
-            return None
-        home = paths.home("worker")
-        try:
-            wcfg = load_worker_config(home / "config.json")
-            keys = load_keys(home / "keys.json")
-        except (WorkerConfigError, OSError, ValueError) as exc:
-            self.out(f"WARNING: worker not started ({type(exc).__name__}); run once:  llmop worker init")
-            return None
-        if keys is None:
-            self.out("WARNING: worker not started: no keys yet; run once:  llmop worker init")
-            return None
-        wcfg = replace(wcfg, gateway_url=f"ws://127.0.0.1:{self.cfg.listeners.local}/worker/ws")
-        reg_token = None
-        if load_state(home / "state.json") is None:
-            _, reg_token = self.state.store.create_worker("this computer")
-        key = keys.current_key()
-        self.out(f"  Worker    : in-process, key_id {key.key_id} (clients pin this key)")
-
-        async def run() -> None:
-            try:
-                await serve(wcfg, keys, home, reg_token)
-            except LinkStopped as exc:
-                log.warning("worker stopped: %s", exc)
-                self.out(f"WARNING: the worker stopped: {exc}")
-
-        return asyncio.create_task(run(), name="llmop-worker")
 
     # ------------------------------------------------------------ banner
     def _banner(self) -> None:
@@ -408,6 +420,17 @@ class Node:
             else:
                 rows.append(f"  Tunnel     : {t.get('mode')} tunnel starting; the public API "
                             "link appears below and on the admin page")
+            d = self.decryptor.status() if self.decryptor is not None else {}
+            if d.get("enabled") and d.get("state") in ("running", "starting"):
+                src = {"gateway": "follows config.yaml", "gateway_default": "follows config.yaml",
+                       "own": "own backends"}.get(d.get("backend_source"), "")
+                rows.append(f"  Decryptor  : built in ({src}); encrypted keys work, no extra "
+                            "program or registration token needed")
+            elif d.get("enabled"):
+                rows.append(f"  Decryptor  : NOT running - {d.get('console') or d.get('state')}")
+            else:
+                rows.append("  Decryptor  : off (only plain keys work; switch it on from the "
+                            "admin page > Connection)")
         rows += [
             f"  Config     : {cfg.path}",
             f"  Data       : {cfg.data_path}",
@@ -435,6 +458,9 @@ class Node:
             self.watch_task.cancel()
             with contextlib.suppress(BaseException):
                 await self.watch_task
+        if self.decryptor is not None:
+            self.worker_task = self.decryptor.task or self.worker_task
+            await self.decryptor.stop()
         if self.worker_task is not None:
             self.worker_task.cancel()
             with contextlib.suppress(BaseException):

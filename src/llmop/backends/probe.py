@@ -105,14 +105,11 @@ async def list_models(btype: str, base_url: str, api_key: str = "") -> list[dict
                     if isinstance(m, dict):
                         add(m.get("id"), None, m.get("max_model_len") or m.get("context_length"))
                 if btype == "lmstudio":  # native API knows which models are loaded
-                    try:
-                        native = await _get(client, root + "/api/v0/models", headers)
-                        for m in (native.get("data") if isinstance(native, dict) else None) or []:
-                            if isinstance(m, dict) and m.get("type") != "embeddings":
-                                add(m.get("id"), m.get("state") == "loaded",
-                                    m.get("loaded_context_length") or m.get("max_context_length"))
-                    except (ProbeError, httpx.HTTPError, ValueError):
-                        pass  # older LM Studio: the plain list is enough
+                    from .lmstudio import native_models
+
+                    # the loaded context; the model's maximum when it is not loaded
+                    for m in await native_models(client, root, headers, TIMEOUT) or []:
+                        add(m["id"], m["loaded"], m["context_length"] or m["max_context_length"])
     except ProbeError:
         raise
     except httpx.ConnectError:

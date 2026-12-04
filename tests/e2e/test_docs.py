@@ -19,7 +19,7 @@ ROOT_README = ROOT / "README.md"
 HANDOFF = ROOT / "docs" / "HANDOFF.md"
 DOCS = [ROOT_README, README, DEPLOY, HANDOFF]
 
-ROLES = ("gateway", "worker", "client")
+ROLES = ("gateway", "decryptor", "worker", "client")  # worker = old name of decryptor
 TUNNEL_ACTIONS = ("rotate-api", "show-api")
 
 
@@ -71,10 +71,11 @@ def test_documents_mention_the_main_commands():
     assert {
         ("init",), ("serve",), ("create-key",), ("check",),
         ("tunnel", "show-api"), ("tunnel", "rotate-api"),
-        ("worker", "init"), ("worker", "run"), ("worker", "show-key"), ("worker", "rotate-key"),
-        ("worker", "prune-keys"),
         ("client", "keygen"), ("client", "proxy"), ("client", "chat"), ("client", "models"),
     } <= commands
+    for sub in ("init", "run", "show-key", "rotate-key", "prune-keys"):  # new or old name
+        assert ("decryptor", sub) in commands or ("worker", sub) in commands, sub
+    assert ("decryptor", "init") in commands and ("decryptor", "run") in commands
 
 
 def _run_help(words: tuple[str, ...]) -> int:

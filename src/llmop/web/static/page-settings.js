@@ -1,18 +1,21 @@
-// 設定: backend and model, service/queue/window/tunnel settings, the tier table, workers, password.
+// 設定: backend and model, service/queue/window/tunnel settings, the tier table, decryptors on
+// other computers (the API still calls them "workers"), password.
 // API: GET/PATCH /settings, GET /backend/models, POST /backend/load, GET /tiers,
 // GET/POST /workers, DELETE /workers/{id}, POST /password.
 import {api, qs, h, clear, badge, button, iconButton, card, dl, select, field, switchEl, switchValue, alertBox,
   emptyState, loadingBlock, errorBlock, toastOk, toastError, confirmAction, formDialog, openDialog, copyButton,
   showFieldError, setFieldError, clearFieldErrors, busy, fmtCompact, fmtInt, fmtAgo, fmtDateTime, fmtHours,
-  LIMIT_LABELS} from "./core.js";
+  LIMIT_LABELS, TERMS} from "./core.js";
 
 export const meta = {
   title: "設定",
-  sub: "後端與模型、服務參數、等級、worker 與管理密碼",
+  sub: `後端與模型、服務參數、等級、${TERMS.decryptor}與管理密碼`,
   interval: 15000,
 };
 
-const TABS = [["backend", "後端與模型"], ["service", "服務與佇列"], ["tiers", "等級"], ["workers", "Workers"], ["password", "密碼"]];
+const D = TERMS.decryptor;   // 解密端
+// (the "workers" key stays: old bookmarks #/settings/workers keep working)
+const TABS = [["backend", "後端與模型"], ["service", "服務與佇列"], ["tiers", "等級"], ["workers", D], ["password", "密碼"]];
 const BACKEND_LABELS = {ollama: "Ollama", vllm: "vLLM", lmstudio: "LM Studio", llamacpp: "llama.cpp", openai: "OpenAI 相容伺服器"};
 const TUNNEL_MODES = [["quick", "快速通道（免設定，網址每次不同）"], ["named", "固定網域（named tunnel）"], ["off", "停用"]];
 
@@ -172,7 +175,7 @@ export function mount(root, ctx) {
     }));
     probe(true);
 
-    return settingsCard("後端與模型", "所有 API 請求都會轉給這一台 LLM 伺服器，並一律使用下面指定的模型。", [
+    return settingsCard("後端與模型", `所有 API 請求都會轉給這一台 LLM 伺服器，並一律使用下面指定的模型。同一台電腦的${D}也沿用這裡的設定（存檔後自動重新載入）。`, [
       h("div", {class: "form-row"},
         field("後端類型", type.el),
         field("後端位址", url.el, {hint: "LLM 伺服器的網址（不含 /v1）。LM Studio 請以它畫面上顯示的埠號為準。"})),
@@ -237,13 +240,17 @@ export function mount(root, ctx) {
       dl([["通道 token", tn.has_token ? badge("已設定", "good") : h("span", {class: "muted"}, "未設定（固定網域模式需要，在設定檔修改）")]]),
     ], [mode, atStart, publicUrl, cloudflared], (d) => ({tunnel: d}));
 
-    const fileCard = card("只能在設定檔修改的項目", {desc: "下列項目請直接編輯設定檔；連接埠改完需要重新啟動 llmop。"},
+    const fileCard = card("設定檔與重新啟動", {desc: "這一頁的設定存檔就生效，不用重開。下列項目要直接編輯設定檔；標「要重開」的改完要關掉 llmop 再開。"},
       dl([
         ["設定檔", h("span", {class: "btn-row"}, h("code", {class: "break"}, settings.config_path || "未使用設定檔"),
           settings.config_path ? copyButton(settings.config_path, "設定檔路徑") : null)],
-        ["本機連接埠", h("code", {}, String(settings.listeners.local))],
-        ["公開連接埠", h("code", {}, String(settings.listeners.public))],
-        ["其他", "通道 token、後端 API Key、等級內容（limits.tiers）"],
+        ["本機連接埠（要重開）", h("code", {}, String(settings.listeners.local))],
+        ["公開連接埠（要重開）", h("code", {}, String(settings.listeners.public))],
+        ["其他（存檔就生效）", "通道 token、後端 API Key、等級內容（limits.tiers）"],
+        [`${D}設定檔`, settings.decryptor_config_path ? h("span", {class: "btn-row"},
+          h("code", {class: "break"}, settings.decryptor_config_path), copyButton(settings.decryptor_config_path, "設定檔路徑"))
+          : "–"],
+        [`${D}`, `開關與「沿用閘道的後端」在「連線」頁；改了會自動重新載入。`],
       ]));
     return [serverCard, queueCard, limitsCard, tunnelCard, fileCard];
   }
@@ -290,17 +297,18 @@ export function mount(root, ctx) {
 
   function workersTab() {
     if (!workers.available) {
-      return card("Workers（端對端加密）", {}, emptyState("lock", "這台伺服器沒有啟用加密模式",
-        "端對端加密需要安裝 secure 套件（pip install \"localllm-outsider-provider[secure]\"）。沒有使用「必須加密」的金鑰時不需要 worker。"));
+      return card(`${D}（端對端加密）`, {}, emptyState("lock", "這台伺服器沒有啟用加密模式",
+        `端對端加密需要安裝 secure 套件（pip install \"localllm-outsider-provider[secure]\"）。沒有使用「必須加密」的金鑰時不需要${D}。`));
     }
-    const add = button("新增 worker", {kind: "primary", iconName: "plus", onclick: () => createWorker()});
-    const desc = "Worker 在 LLM 伺服器旁邊解密請求，給加密設為「必須」的金鑰使用。使用者會用 worker 的指紋確認身分。";
+    const add = button(`新增別台電腦的${D}`, {kind: "primary", iconName: "plus", onclick: () => createWorker()});
+    const desc = `${D}握有解密的鑰匙，替「必須加密」的金鑰解開內容、交給模型；用戶端用它的指紋確認身分。` +
+      `同一台電腦不用在這裡新增：「連線」頁打開「內建的${D}」就好（它叫 this computer）。只有模型在另一台電腦時，才在這裡新增、拿註冊碼。`;
     if (!workers.workers.length) {
-      return card("Workers（端對端加密）", {desc}, emptyState("lock", "還沒有 worker",
-        "只有在使用「必須加密」的金鑰時才需要。新增後會得到一組一次性的註冊 token。", add));
+      return card(`${D}（端對端加密）`, {desc}, emptyState("lock", `還沒有${D}`,
+        `同一台電腦：到「連線」頁打開內建的${D}。別台電腦：按新增，拿一次性的註冊碼。`, add));
     }
     const sorted = [...workers.workers].sort((a, b) => !!a.revoked_at - !!b.revoked_at);   // revoked last
-    return card("Workers（端對端加密）", {desc, actions: add, cls: "flush"},
+    return card(`${D}（端對端加密）`, {desc, actions: add, cls: "flush"},
       h("div", {class: "table-wrap"}, h("table", {class: "table"},
         h("thead", {}, h("tr", {}, h("th", {}, "名稱"), h("th", {}, "狀態"), h("th", {}, "模型"), h("th", {}, "指紋"),
           h("th", {}, "最後上線"), h("th", {}, h("span", {class: "sr-only"}, "動作")))),
@@ -322,10 +330,11 @@ export function mount(root, ctx) {
   function createWorker() {
     const name = h("input", {class: "input", name: "name", required: true, autocomplete: "off", placeholder: "例如：gpu box"});
     formDialog({
-      title: "新增 worker",
+      title: `新增別台電腦的${D}`,
       submitLabel: "新增",
       size: "sm",
-      body: [field("名稱", name, {hint: "給自己辨認用，例如機器名稱。"})],
+      body: [field("名稱", name, {hint: "給自己辨認用，例如機器名稱。"}),
+        h("p", {class: "field-hint"}, `同一台電腦不用新增：「連線」頁打開內建的${D}就好。`)],
       onSubmit: async (form) => {
         if (!name.value.trim()) { showFieldError(form, {field: "name", message: "請輸入名稱。"}); return false; }
         const r = await api("POST", "/workers", {name: name.value.trim()});
@@ -338,14 +347,14 @@ export function mount(root, ctx) {
 
   function tokenDialog(worker, token) {
     const ctl = openDialog({
-      title: "Worker 註冊 token",
+      title: `${D}註冊碼`,
       dismissable: false,
       body: [
-        alertBox("warn", "這組 token 只會顯示這一次", "請在 worker 那台電腦上用它完成註冊。"
+        alertBox("warn", "這組註冊碼只會顯示這一次", `在${D}那台電腦上執行 llmop decryptor run --reg-token <註冊碼>。用戶端用不到它。`
           + (worker.reg_expires_at ? `註冊期限：${fmtDateTime(worker.reg_expires_at)}。` : "")),
-        h("div", {class: "field"}, h("span", {class: "field-label"}, `「${worker.name}」的註冊 token`),
+        h("div", {class: "field"}, h("span", {class: "field-label"}, `「${worker.name}」的註冊碼`),
           h("div", {class: "copy-box copy-box-lg"}, h("code", {class: "copy-value"}, token),
-            copyButton(token, "註冊 token", {label: "複製", kind: "primary"}))),
+            copyButton(token, "註冊碼", {label: "複製", kind: "primary"}))),
       ],
       footer: [button("我已複製，關閉", {kind: "primary", onclick: () => ctl.close()})],
     });
@@ -353,10 +362,10 @@ export function mount(root, ctx) {
 
   function revokeWorker(w) {
     return confirmAction({
-      title: "撤銷 worker",
+      title: `撤銷${D}`,
       message: `確定要撤銷「${w.name}」嗎？`,
-      detail: "它會立刻斷線而且不能再連回來；使用「必須加密」金鑰的請求在沒有其他 worker 時會失敗。這個動作無法復原。",
-      confirmLabel: "撤銷 worker",
+      detail: `它會立刻斷線而且不能再連回來；使用「必須加密」金鑰的請求在沒有其他${D}時會失敗。這個動作無法復原。`,
+      confirmLabel: `撤銷${D}`,
       danger: true,
       action: async () => {
         await api("DELETE", "/workers/" + encodeURIComponent(w.id), {});

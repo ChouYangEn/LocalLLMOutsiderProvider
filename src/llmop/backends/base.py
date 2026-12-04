@@ -450,3 +450,25 @@ class OpenAICompatAdapter(BackendAdapter):
                 created=_int(item.get("created")),
             ))
         return out
+
+
+class LMStudioAdapter(OpenAICompatAdapter):
+    """LM Studio: like any OpenAI-compatible server, plus the context each model is
+    loaded with (LM Studio's ``/v1/models`` has no such field; its native API does).
+    Only the *loaded* context is reported; nothing when unknown. Two short requests at
+    most, cached with the model list; a failure never breaks the listing."""
+
+    async def list_models(self) -> list[ModelInfo]:
+        models = await super().list_models()
+        from .lmstudio import loaded_contexts, native_models
+
+        try:
+            ctx = loaded_contexts(await native_models(self.client, self.config.root_url,
+                                                      self.headers()))
+        except Exception:  # never let the extra lookup break the model list
+            log.debug("backend %s: LM Studio native model list failed", self.name, exc_info=True)
+            ctx = {}
+        for m in models:
+            if ctx.get(m.id):
+                m.context_length = ctx[m.id]
+        return models

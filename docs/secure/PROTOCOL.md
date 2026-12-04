@@ -1,5 +1,7 @@
 # 線路協定（第 1 版）
 
+> **名詞**：本文的 **worker** 就是現在的**解密端（decryptor）**（`src/llmop/terms.py`）。協定的訊框、欄位、`/worker/ws` 路徑與資料夾 `$LLMOP_HOME/worker/` 都沿用舊名，沒有改。
+
 本文件是用戶端、閘道（gateway）與 worker 之間的契約。程式中對應的型別、常數與檢查都在
 `src/llmop/protocol.py`；密碼運算在 `src/llmop/crypto.py`，設計理由見 [SECURITY.md](SECURITY.md)。
 

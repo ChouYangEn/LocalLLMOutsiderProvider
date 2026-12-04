@@ -238,3 +238,12 @@ def memory_store() -> Iterator[Store]:
     store = Store(":memory:")
     yield store
     store.close()
+
+
+@pytest.fixture(autouse=True)
+def _private_llmop_home(tmp_path, monkeypatch):
+    """Every test gets its own empty $LLMOP_HOME (decryptor and client keys): `llmop init`
+    creates the built-in decryptor's keys, and no test may touch the real ~/.llmop.
+    Sub-folder fixtures that set LLMOP_HOME themselves run later and win."""
+    monkeypatch.setenv("LLMOP_HOME", str(tmp_path / "_llmop_home"))
+    monkeypatch.delenv("LLMOP_CONFIG", raising=False)

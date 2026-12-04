@@ -78,7 +78,8 @@ an sk-llop- key. Only encrypted keys need "llmop client proxy" on their side.
 API keys:           the admin page (Start.bat opens it)
 Check backends:     Check.bat
 New API link:       Rotate-API-Link.bat    (API keys stay valid)
-Encrypted mode:     Start-Worker.bat       (worker on another computer)
+Encrypted mode:     Start-Worker.bat       (decryptor on another computer; on this computer
+                                            Start.bat has one built in)
                     Start-Client-Proxy.bat (the user's side, 127.0.0.1:8788)
 Other commands:     Command-Prompt.bat, then e.g.  llmop usage / llmop keys
 Stop:               close the black window

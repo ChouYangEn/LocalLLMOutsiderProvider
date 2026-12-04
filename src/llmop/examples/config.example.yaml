@@ -28,10 +28,13 @@ server:
   local_keyless: true      # the local /v1 (127.0.0.1 only) works without an API key
                            # (unlimited, billed as "local"). With a key, the key's limits apply.
 
-# What this machine runs: gateway (API + admin), worker (decrypts next to the LLM, for
-# keys with encryption: required), client (local proxy that encrypts for your apps).
-# Encrypted keys on this computer:  roles: [gateway, worker]  and run once
-#   llmop worker init    (needs: pip install "localllm-outsider-provider[secure]")
+# What this machine runs: gateway (API + admin), decryptor (holds the decryption key and
+# calls the LLM for keys with encryption: required; formerly "worker", still accepted),
+# client (local proxy that encrypts for your apps).
+# "llmop init" writes  roles: [gateway, decryptor]  when the secure extra is installed
+# (pip install "localllm-outsider-provider[secure]"): encrypted keys then work on this
+# computer with no extra program and no registration token; the decryptor uses the same
+# backends as this file. The admin page (Connection > Decryptor) switches it on and off.
 roles: [gateway]
 
 # The one model every request uses. The "model" field of a request is always replaced

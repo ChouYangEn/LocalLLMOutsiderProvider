@@ -18,7 +18,7 @@ pip install "localllm-outsider-provider[sdk] @ https://github.com/ChouYangEn0401
 ## 2. 建立設定檔（在使用者自己的電腦、終端機）
 
 v0.4 沒有使用者帳號：API key 由**服務提供者（管理員）在管理頁**建立，再把 API 連結與 key 交給使用者；
-加密時還要 worker 指紋（22 個字元的 `key_id`，服務提供者用 `llmop worker show-key` 或管理頁的 worker 區看），
+加密時還要解密端指紋（22 個字元的 `key_id`，服務提供者用 `llmop decryptor show-key` 或管理頁的解密端區看），
 **用閘道以外的管道**（當面、訊息）交給使用者。
 
 ### 2.1 加密（建議）：`prepare` → 管理員建 key → `add`
@@ -38,7 +38,7 @@ llmop client add --profile home --api-link https://api.example.test/<秘密路�
 key 在終端機提示輸入（不回顯，不收命令列參數）。這個指令：
 
 1. 存下 API 連結與 key（設定檔先標 `incomplete`）。沒有先 `prepare` 會停下來（`profile_incomplete`）。
-2. 到 `<API 連結>/e2e/v1/models` 找指紋相符的 worker 公鑰，**用公鑰重新算一次指紋**，對上了才釘選。
+2. 到 `<API 連結>/e2e/v1/models` 找指紋相符的解密端公鑰，**用公鑰重新算一次指紋**，對上了才釘選。
    對不上就停下來（`SdkError(kind_hint="trust")`），設定檔維持 `incomplete`；
    跟服務提供者核對後用 `llmop client pin --profile home --fingerprint <指紋>` 補上。
 3. `--test` 會送一句「ping」確認通了。
@@ -59,7 +59,7 @@ key 在終端機提示輸入。明文模式的內容，閘道與 Cloudflare 都�
 
 | 檔案 | 內容 |
 |---|---|
-| `$LLMOP_HOME/client/<名稱>/config.json` | API 連結、API key、傳輸方式、釘選的 worker 公鑰 |
+| `$LLMOP_HOME/client/<名稱>/config.json` | API 連結、API key、傳輸方式、釘選的解密端公鑰 |
 | `$LLMOP_HOME/client/<名稱>/signing_key.json` | 簽章私鑰（只有加密設定檔才有） |
 
 `$LLMOP_HOME` 預設是家目錄下的 `.llmop`（Windows 是 `%USERPROFILE%\.llmop`）。v0.2 的單一設定檔
@@ -78,8 +78,8 @@ with Client.from_profile("home") as client:
     print(client.me())                                     # 設定檔與帳號資訊（秘密路徑、key 都遮掉）
 ```
 
-- `transport`：設定檔預設 `auto`＝有簽章金鑰而且有釘選的 worker 就走 `e2e`，否則 `plain`；`chat(..., transport="plain")` 可以強制。
-- `model`：加密模式不給（或給 `any`）就用第一個已釘選 worker 的模型；明文模式由伺服器決定（llmop 是單一模型）。
+- `transport`：設定檔預設 `auto`＝有簽章金鑰而且有釘選的解密端就走 `e2e`，否則 `plain`；`chat(..., transport="plain")` 可以強制。
+- `model`：加密模式不給（或給 `any`）就用第一個已釘選解密端的模型；明文模式由伺服器決定（llmop 是單一模型）。
 - 不支援串流：`stream: true` 會被拒。加密模式自動用 202＋輪詢，避開 Cloudflare 約 100 秒的 524。
 - `on_queue=lambda q: ...`：加密模式排隊時收到 `{"position": 3, "eta": 40}`。
 - async 程式用 `AsyncClient.from_profile(...)`，方法同名、都是 `await`（內部把同步版丟到執行緒）。
@@ -94,7 +94,7 @@ with Client.from_profile("home") as client:
 | `auth` | key 無效、過期、撤銷；key 被管理員暫停 | 401、403 `key_disabled` |
 | `rate` | 太頻繁、排隊太多、這把 key 這個時段的 token 用完 | 429 `rate_limit_exceeded`、`tokens_limit_exceeded`、`queue_wait`（帶 `retry_after`） |
 | `link_changed` | API 連結的秘密路徑回 404 | 訊息「API 連結已更換，請向服務提供者拿新連結」 |
-| `offline` | 連不上、通道沒在跑（Cloudflare 530）、worker 斷線 | |
+| `offline` | 連不上、通道沒在跑（Cloudflare 530）、解密端斷線 | |
 | `timeout` | 逾時（Cloudflare 524、閘道 504、整體期限） | |
 | `trust` | 指紋不符、簽章不對、解不開回覆、沒有釘選 | |
 | `bad_request` | 請求或設定有問題（含「這把 key 只能加密使用」 `encryption_required`） | 400、403、404 |
@@ -138,7 +138,7 @@ llmop client set-link --profile home https://api.example.test/<新的秘密路�
 | 指令 | 程式 | 做什麼 |
 |---|---|---|
 | `llmop client profiles` | `list_profiles()` | 列出設定檔（連結只顯示主機） |
-| `llmop client pin --fingerprint X` | `client.pin_worker(X)` | 核對並釘選 worker 公鑰（伺服器換 worker 金鑰後用） |
+| `llmop client pin --fingerprint X` | `client.pin_worker(X)` | 核對並釘選解密端公鑰（伺服器換解密端金鑰後用） |
 | `llmop client unpin X` | `client.unpin_worker(X)` | 取消釘選 |
 | — | `client.pending_worker_keys()` | 伺服器公布了、但還沒釘選的指紋（只提醒，**絕不自動信任**） |
 | `llmop client forget [--yes]` | `client.forget()` | 刪掉本機設定檔與簽章私鑰（不撤銷伺服器上的 key） |
@@ -148,7 +148,7 @@ llmop client set-link --profile home https://api.example.test/<新的秘密路�
 | `llmop client self-check [--fix]` | `client.self_check(fix=False)` | 見下 |
 
 `self-check` 不送任何對話內容，檢查：檔案權限只有本人、設定檔完整、API 連結連得到、key 有效、
-（必須加密的 key）明文被拒、（加密）用一把沒登記過的簽章金鑰送的請求被拒、有沒有還沒釘選的新 worker 金鑰。
+（必須加密的 key）明文被拒、（加密）用一把沒登記過的簽章金鑰送的請求被拒、有沒有還沒釘選的新解密端金鑰。
 
 ## 7. 私鑰檔的權限
 
@@ -231,6 +231,15 @@ class SdkError(Exception):
 SDK 沒有任何改動（公開介面、設定檔、key 格式都一樣）。唯一看得到的差別在伺服器端：管理員可以替 key 設「可用模型」，
 `Client.models()` 回傳的就是這把 key 能用的模型（沒設＝全部，跟以前一樣）；請求不在清單內的模型會得到
 `404 model_not_found`（加密路徑是 `model_unavailable`），跟其他「模型不存在」的錯誤同一種例外。
+
+### 開發版（0.4.0a3 之後）的說明
+
+SDK 的公開介面沒有改。使用者看得到的差別：
+
+- 錯誤訊息與 `llmop client` 的輸出把 worker 改叫「解密端（decryptor）」，例如 `Decryptor fingerprint matches; pinned: …`。
+  錯誤**代碼**（`fingerprint_mismatch`、`worker_disconnected`…）與參數名（`worker_fingerprint`、`pin_worker()`）都沒變。
+- 明文的 `Client.models()`：伺服器後端是 LM Studio 時，`ModelEntry.context_length` 是 LM Studio **目前載入**的 context
+  （以前一律是 `None`）；不知道就還是 `None`。加密的 `models()` 目前沒有這個值（`None`）。
 
 ## 9. 這一版不做
 

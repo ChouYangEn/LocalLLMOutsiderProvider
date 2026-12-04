@@ -4,8 +4,8 @@
 以 **0.4.0a3**（預發布版）為準。每個指令的完整說明在 [docs/CLI.md](CLI.md)，SDK 在 [docs/SDK.md](SDK.md)，
 加密模式在 [docs/secure/DEPLOY.md](secure/DEPLOY.md)。
 
-> **先看這份**：[GETTING_STARTED_PLAIN.md](GETTING_STARTED_PLAIN.md)——一張圖看懂角色（管理員、worker、用戶端）、
-> 名詞對照表（API 連結、API key、註冊碼、worker 指紋、簽章公鑰各是什麼）、明文與加密怎麼選、常見錯誤對照表。
+> **先看這份**：[GETTING_STARTED_PLAIN.md](GETTING_STARTED_PLAIN.md)——一張圖看懂角色（管理員、解密端、用戶端）、
+> 名詞對照表（API 連結、API key、註冊碼、解密端指紋、簽章公鑰各是什麼）、明文與加密怎麼選、常見錯誤對照表。
 > 看懂之後再回來照這份一步一步做，會順很多。
 
 > **整體流程（v0.4）**：只有一位管理者（就是你）、一個啟動檔 `Start.bat`（＝`llmop serve`）。
@@ -36,10 +36,10 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
   不加密的叫**明文**（直連）模式，中間看得到內容。
 - **指紋**＝A 的加密金鑰的「身分證號碼」（22 個字元），B 用它確認自己連到的真的是 A，不是冒牌貨。
 - **簽章公鑰**＝加密模式下，**B 在自己電腦上**產生的一串字（43 個字元），交給 A 綁在 key 上。
-  它跟指紋、跟 worker 的註冊碼（`llmop_reg_…`，只有 worker 在另一台電腦時才用得到）是三樣不同的東西，
+  它跟指紋、跟解密端的註冊碼（`llmop_reg_…`，只有解密端在另一台電腦時才用得到）是三樣不同的東西，
   對照表見 [GETTING_STARTED_PLAIN.md 第 2 節](GETTING_STARTED_PLAIN.md#2-名詞對照表哪一串字是什麼)。
 
-> 這是給少數人用的小型服務，不是商業級服務。0.4.0a3 在 2026-12 做過一輪真機整合實測（一台電腦當閘道＋worker＋LM Studio，經快速通道），觀察到的行為整理在 [GETTING_STARTED_PLAIN.md 第 9 節](GETTING_STARTED_PLAIN.md#9-已知行為2026-12-實測版本-040a3)；其餘還沒實測的項目見 [交辦單](handoff/20261123-v0.3-real-machine.md)。
+> 這是給少數人用的小型服務，不是商業級服務。0.4.0a3 在 2026-12 做過一輪真機整合實測（一台電腦當閘道＋解密端＋LM Studio，經快速通道），觀察到的行為整理在 [GETTING_STARTED_PLAIN.md 第 9 節](GETTING_STARTED_PLAIN.md#9-已知行為2026-12-實測版本-040a3)；其餘還沒實測的項目見 [交辦單](handoff/20261123-v0.3-real-machine.md)。
 
 ---
 
@@ -187,6 +187,9 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
    [OK] created config.yaml
         admin page login: the password you just typed
         LLM backend: lmstudio at http://127.0.0.1:1234
+        decryptor  : built in (encrypted keys work on this computer; it uses the same
+                     LLM backend as config.yaml; no extra program, no registration token)
+        fingerprint: <22 個字元>   (give it to users of encrypted keys, also on the admin page)
 
    Next steps:
      ...
@@ -265,119 +268,31 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
    - `cannot listen on 127.0.0.1:8781 … Is llmop already running in another window?`：已經有一個 `llmop serve` 在跑，關掉另一個視窗再試。
    - `there is no admin password yet`：回到步驟 A3（或打 `llmop set-password`）。
 
-### 步驟 A7：開加密（建議）
+### 步驟 A7：確認加密可以用（通常什麼都不用做）
 
 如果只給朋友明文的 key，可以跳過這一步。
 
-1. **做什麼**：在這台電腦建立 worker（**worker**＝負責把加密內容解開、交給模型的小程式）與它的金鑰，並記下**指紋**。
-2. **打什麼**：
-   - 先打開設定檔：
-
-     ```
-     notepad config.yaml
-     ```
-
-     找到 `roles: [gateway]` 這一行，改成 `roles: [gateway, worker]`，存檔，關掉記事本。
-   - 建立 worker 金鑰：
-
-     ```
-     llmop worker init
-     ```
-
-   - **用 LM Studio 的人**還要改 worker 的設定，讓它找到 LM Studio（用 Ollama 的人不用改，預設就是 Ollama）。打開設定檔：
-
-     Python 版（PowerShell）：
-
-     ```powershell
-     notepad $HOME\.llmop\worker\config.json
-     ```
-
-     免安裝版（cmd）：
-
-     ```bat
-     notepad data\llmop_home\worker\config.json
-     ```
-
-     `llmop worker init` 寫出來的檔案，`"backends"` 佔好幾行。找到從 `"backends": [` 開始、到對應的 `],` 結束的**整段**：
-
-     改之前：
-
-     ```json
-       "backends": [
-         {
-           "kind": "ollama",
-           "base_url": "http://127.0.0.1:11434"
-         }
-       ],
-     ```
-
-     把這整段換成下面這段（`1234` 換成 LM Studio 的埠號；`kind` 寫 `openai` 是因為 LM Studio 走 OpenAI 相容的介面）：
-
-     改之後：
-
-     ```json
-       "backends": [
-         {
-           "kind": "openai",
-           "base_url": "http://127.0.0.1:1234"
-         }
-       ],
-     ```
-
-     其他行（`gateway_url`、`expose_models`…）都不要動。改完的整個檔案應該長這樣：
-
-     ```json
-     {
-       "gateway_url": "ws://127.0.0.1:8781/worker/ws",
-       "backends": [
-         {
-           "kind": "openai",
-           "base_url": "http://127.0.0.1:1234"
-         }
-       ],
-       "expose_models": [],
-       "max_concurrency": 2,
-       "request_timeout": 1800,
-       "pinned_clients": []
-     }
-     ```
-
-     存檔（Ctrl+S），關掉記事本。
-
-   - 看指紋：
-
-     ```
-     llmop worker show-key
-     ```
-
-3. **會看到什麼**：`llmop worker init` 印出：
+1. **做什麼**：確認**解密端**在線、而且看得到模型。解密端＝`llmop serve` 裡負責把加密內容解開、交給模型的那一部分
+   （以前叫 worker）。同一台電腦時**它就內建在 `llmop serve` 裡**：不用另外開程式、不用註冊碼，後端自動沿用你在步驟 A3 選的
+   LM Studio／Ollama。`llmop init`（步驟 A3）已經把它設好了。
+2. **打什麼**：不用打指令。在管理頁左邊點「連線」，看「**解密端**」那張卡。
+   - 0.4.0a3 以前建的 `config.yaml`（卡片上開關是關的）：打開卡片右上角的開關，幾秒內上線。
+3. **會看到什麼**：卡片右上角是「上線」，「公布的模型」列出你的模型（**不能是 0 個**），「指紋」那一行 22 個字元，旁邊有複製鈕。
+   `llmop serve` 的視窗裡也有：
 
    ```
-   已建立金鑰檔 …keys.json（權限 0600）。
-   目前的金鑰（請把 key_id 與 public_key 釘選到用戶端設定）：
-     key_id     : <22 個字元>
-     public_key : <43 個字元>
-     建立時間   : <日期時間> UTC
-   已建立設定檔 …config.json；請確認 gateway_url 與 backends 後再執行 llmop worker run。
-     gateway_url 預設是同一台電腦的閘道（…）。
-     在別台電腦上請改成 wss://<API 連結>/worker/ws（…）。
+     Fingerprint: <22 個字元>   (decryptor key; users of encrypted keys pin it)
+     Decryptor  : built in (follows config.yaml); encrypted keys work, no extra program or registration token needed
    ```
 
-   （worker 跟伺服器在同一台電腦時，`gateway_url` 不用改，也不用自己執行 `llmop worker run`、**不需要註冊碼**：`llmop serve` 會一起帶起來。改完 `roles` 要關掉 `llmop serve` 的視窗再重開一次。）
-
-   重開 `llmop serve` 之後，視窗裡要出現 `已連上閘道：worker_id=…，1 把金鑰，1 個模型`，**模型數不能是 0**。
-   如果是 `0 個模型`，而且上面有一行 `無法取得 ollama http://127.0.0.1:11434 的模型清單`：worker 還在找 Ollama，
-   上面改 `config.json` 的那一步沒做或沒存檔。0 個模型時朋友的 `llmop client add` 會失敗（`fingerprint_mismatch`），明文卻照常能用。
-
-   `llmop worker show-key` 印出 `目前的金鑰：` 和同樣的 `key_id`。**`key_id` 那 22 個字元就是指紋。**
-   用**別的管道**（當面、電話、另一個通訊軟體）把指紋交給朋友，**不要**跟 API 連結、key 放在同一則訊息裡。
+   **指紋**用**別的管道**（當面、電話、另一個通訊軟體）交給朋友，**不要**跟 API 連結、key 放在同一則訊息裡。
 4. **不是這樣怎麼辦**：
-   - `llmop worker needs the secure extra`：Python 版安裝時漏了 `secure`，重裝 `[server,secure]`。
-   - `找不到 …keys.json；請先執行 llmop worker init`：先做 `llmop worker init`。
-   - worker 的 `base_url` 只能是本機（`127.0.0.1`、`localhost`），不然 worker 拒絕啟動。
-   - 之後 `llmop serve` 印出 `WARNING: worker not started (ConfigError); run once:  llmop worker init`，而 `config.json` 明明在：
-     代表 **`config.json` 寫壞了**（例如少了逗號、括號，或 `kind` 打錯），不是要重新 init——`llmop worker init` 看到檔案已經存在就**不會改它**
-     （會印 `設定檔 …config.json 已存在，沒有變更。`）。打開檔案，對照上面「改完的整個檔案」修正，再重開 `llmop serve`。
+   - 卡片紅字「**上線了，但公布 0 個模型**」：模型軟體沒開或沒載入模型（開好後等一分鐘會自己恢復）；紅字下面有
+     「改成沿用閘道的後端」按鈕就按它。0 個模型時朋友的 `llmop client add` 會失敗（`fingerprint_mismatch`），明文卻照常能用。
+   - 卡片寫「這台伺服器沒有啟用加密模式」：Python 版安裝時漏了 `secure`，重裝 `[server,secure]`（免安裝版已內含）。
+   - 卡片紅字「內建的解密端沒有啟動」：照紅字的說明做；紅字下面有「開啟內建的解密端」按鈕就按它。
+   - 想用指令：`llmop decryptor show-key` 印出同樣的 `key_id`（指紋）。解密端的細節與「模型在另一台電腦」的做法見
+     [GETTING_STARTED_PLAIN.md 第 5 節](GETTING_STARTED_PLAIN.md#5-解密端篇加密-key-要靠它)。
 
 ### 步驟 A8：打開通道
 
@@ -386,10 +301,11 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
    （也可以在第二個視窗打 `llmop tunnel on`；下次啟動會記得你的選擇。）
 3. **會看到什麼**：過幾秒到一分鐘，「連線」頁的通道狀態變成可用，並顯示對外的 API 連結；`llmop serve` 的視窗也會印出
    `API link  : https://api.example.test/k7Q…/v1`——**秘密路徑故意只印前 3 個字**（完整的看步驟 A9）。
-   開了加密的話，還有一行 `Worker    : in-process, key_id <指紋> (clients pin this key)`。
+   也會說明：快速通道的主機名稱每次啟動都會換，秘密路徑不變。
 4. **不是這樣怎麼辦**：
    - 通道狀態顯示錯誤、訊息提到 cloudflared：cloudflared 沒裝好，回到步驟 A5。
-   - 新網址要 10–60 秒才會到處都連得到，稍等一下。**快速通道的網址每次重開都會變**，要重新告訴朋友。
+   - 新網址要 10–60 秒才會到處都連得到，稍等一下。**快速通道的網址每次重開都會變**，要重新告訴朋友：
+     在「連線」頁按「複製」把連結交出去之後，網址一換，管理頁最上面會紅字提醒；朋友執行 `llmop client set-link` 換上新的即可。
 
 ### 步驟 A9：看完整的 API 連結
 
@@ -673,7 +589,7 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
 
    ```
    Saved profile 'home' (sk-llop-...xxxx)
-   Worker fingerprint matches; pinned: <指紋>
+   Decryptor fingerprint matches; pinned: <指紋>
    transport: e2e  status: ready  API link: https://api.example.test/…
    test reply: …
    ```
@@ -681,8 +597,8 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
    `test reply` 後面是模型回的一句話（因為加了 `--test`）。
 4. **不是這樣怎麼辦**：
    - `錯誤（trust）：指紋不符，可能被調包，沒有釘選`：**停下來，不要繼續**。用別的管道跟 A 重新核對指紋。
-   - `錯誤（trust）：伺服器沒有公布這個指紋的金鑰（worker 沒上線，或指紋打錯）；沒有釘選`：指紋打錯，或 A 沒開加密（步驟 A7）。
-     也可能是 A 的 worker 上線了但 **0 個模型**（步驟 A7），或你把別的東西（例如 `llmop_reg_…` 註冊碼）當成指紋。
+   - `錯誤（trust）：伺服器沒有公布這個指紋的金鑰（解密端沒上線、上線了但 0 個模型，或指紋打錯）；沒有釘選`：指紋打錯，或 A 沒開加密（步驟 A7）。
+     也可能是 A 的解密端上線了但 **0 個模型**（步驟 A7），或你把別的東西（例如 `llmop_reg_…` 註冊碼）當成指紋。
      這時連結和 key **其實已經存好了**，問題排除後補上就好：`llmop client pin --profile home --fingerprint <指紋>`。
      **不要為了重來去 `llmop client forget`**：它會把你的簽章私鑰一起刪掉，之前交給 A 的 `public_key` 就作廢，
      要重新 `prepare`、請 A 把那把 key 換綁新的公鑰。
@@ -802,6 +718,6 @@ Cloudflare 大約 100 秒沒回應就會切斷。加密模式會自動改用輪�
 
 ## 全部做完了，接下來可以…
 
-- **A**：讀 README 的「等級與用量」設定每個人的額度；在管理頁「連線」頁設定「API 連結自動更換」；讀 [docs/secure/DEPLOY.md](secure/DEPLOY.md) 學怎麼把 worker 放在另一台電腦、怎麼換 worker 金鑰。
+- **A**：讀 README 的「等級與用量」設定每個人的額度；在管理頁「連線」頁設定「API 連結自動更換」；讀 [docs/secure/DEPLOY.md](secure/DEPLOY.md) 學怎麼把解密端放在另一台電腦、怎麼換解密端金鑰。
 - **B**：讀 [docs/SDK.md](SDK.md)，在自己的程式裡用 `Client`（列模型、非同步版 `AsyncClient`、錯誤種類）。
 - **B**：用 ntu_easy_llm 把 LLOP 跟其他來源（本地、API 金鑰）放進同一份設定檔，還能設定備援。

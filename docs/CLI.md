@@ -97,26 +97,27 @@ llmop usage --days 7          :: 每把 key 的用量與冷卻
 llmop keys                    :: 列出 API 金鑰（不顯示秘密部分）
 ```
 
-### 1.7 加密模式（端對端加密：worker + client）
+### 1.7 加密模式（端對端加密：解密端 + client）
 
 需要安裝 `secure` 額外套件（`pip install "localllm-outsider-provider[secure]"`；免安裝版已包含）。
 
-**伺服器端（有 GPU 的電腦）：**
+解密端（decryptor）以前叫 worker；舊指令 `llmop worker …` 仍可用（會多印一行「已改名」）。
+
+**伺服器端（有 GPU 的電腦）：通常什麼都不用做。** `llmop init` 已經把內建的解密端設好（`roles: [gateway, decryptor]`、金鑰、
+`config.json` 的 `backends: "gateway"`＝沿用 `config.yaml` 的後端）。舊安裝在管理頁「連線 → 解密端」打開開關，或：
 
 ```bat
-:: config.yaml 設 roles: [gateway, worker]
-llmop worker init              :: 建立 worker 金鑰與 config.json，印出 key_id 與 public_key
-:: 編輯 worker 的 config.json，確認 backends 指向你的 LLM（LM Studio 請改成實際埠號）
-llmop serve                    :: 重新啟動，worker 隨節點一起跑
-llmop worker show-key          :: 把 public_key 以「閘道以外」的管道交給使用者
+:: config.yaml 的 roles 改成 [gateway, decryptor]（存檔後 llmop serve 自動跟上）
+llmop decryptor init              :: 建立金鑰；找得到 config.yaml 時後端寫成 "gateway"
+llmop decryptor init --follow-gateway   :: 舊的 config.json 改成沿用 config.yaml 的後端
+llmop decryptor show-key          :: 指紋（key_id），以「閘道以外」的管道交給使用者
 ```
 
-worker 若放在另一台電腦：
+解密端若放在另一台電腦（模型在那台）：
 
 ```bat
-llmop worker init
-:: 編輯 config.json：gateway_url 改成 wss://<API 連結>/worker/ws
-llmop worker run --reg-token llmop_reg_...    :: 第一次需要註冊權杖，向閘道管理員索取
+llmop decryptor init --backend-type lmstudio --backend-url http://127.0.0.1:1234 --gateway-url wss://<API 連結>/worker/ws
+llmop decryptor run --reg-token llmop_reg_...    :: 第一次需要註冊碼（管理頁「設定 › 解密端」→ 新增）
 ```
 
 **使用者端：**
@@ -140,7 +141,7 @@ llmop client proxy             :: 在 127.0.0.1:8788 啟動 OpenAI 相容代理�
 | `llmop init` | 由範本建立 `config.yaml`、設定管理頁密碼與 LLM 後端 |
 | `llmop hash-password` | 印出密碼雜湊，可手動貼進 `config.yaml` |
 | `llmop set-password` | 修改管理頁密碼 |
-| `llmop serve` | 唯一的啟動指令（管理頁＋本機 API、公開 API、通道開關、worker） |
+| `llmop serve` | 唯一的啟動指令（管理頁＋本機 API、公開 API、通道開關、解密端） |
 | `llmop tunnel on` / `off` / `status` | 開關、查看執行中 llmop 的通道 |
 | `llmop tunnel show-api` | 印出目前的 API 連結 |
 | `llmop tunnel rotate-api` | 產生新的秘密 API 連結 |
@@ -151,15 +152,15 @@ llmop client proxy             :: 在 127.0.0.1:8788 啟動 OpenAI 相容代理�
 | `llmop revoke-key` | 以 ID 撤銷 API 金鑰 |
 | `llmop audit exposure` / `audit canary` | 檢查有沒有不該對外的入口；對話內容有沒有落在資料或紀錄 |
 | `llmop gateway run` / `gateway init` | `serve` / `init` 的別名 |
-| `llmop worker init` | 建立 worker 金鑰與設定範本（加密模式） |
-| `llmop worker show-key` | 印出目前與仍接受的 worker 金鑰 |
-| `llmop worker rotate-key` | 產生新 worker 金鑰 |
-| `llmop worker prune-keys` | 永久刪除舊 worker 私鑰 |
-| `llmop worker run` | 連到閘道並開始服務 |
+| `llmop decryptor init` | 建立解密端金鑰與設定範本（加密模式） |
+| `llmop decryptor show-key` | 印出目前與仍接受的解密端金鑰 |
+| `llmop decryptor rotate-key` | 產生新解密端金鑰 |
+| `llmop decryptor prune-keys` | 永久刪除舊解密端私鑰 |
+| `llmop decryptor run` | 連到閘道並開始服務 |
 | `llmop client keygen` | 建立用戶端簽章金鑰（v0.2 單一設定檔；SDK 設定檔用 `llmop client prepare`） |
 | `llmop client proxy` | 本機 OpenAI 相容加密代理 |
 | `llmop client chat` | 送一筆請求並印出回覆 |
-| `llmop client models` | 列出已釘選 worker 的模型 |
+| `llmop client models` | 列出已釘選解密端的模型 |
 
 ### 全域選項（節點類指令）
 
@@ -169,7 +170,8 @@ llmop client proxy             :: 在 127.0.0.1:8788 啟動 OpenAI 相容代理�
 | `--version` | 顯示版本（只能放在指令之前：`llmop --version`）。 |
 | `-h`、`--help` | 說明。 |
 
-> `worker` 與 `client` 是獨立的子 CLI，**不吃** `--config`；它們的設定在 `$LLMOP_HOME`（見第 4 節）。
+> `decryptor`（舊名 `worker`）與 `client` 是獨立的子 CLI，設定在 `$LLMOP_HOME`（見第 4 節）。
+> `llmop decryptor init`／`run` 另外有自己的 `--config`，只用來找「沿用的 config.yaml」。
 
 ---
 
@@ -181,7 +183,7 @@ llmop client proxy             :: 在 127.0.0.1:8788 啟動 OpenAI 相容代理�
 
 **語法**
 ```
-llmop init [--force] [--admin-password PW] [--backend-type TYPE] [--backend-url URL] [--model NAME]
+llmop init [--force] [--admin-password PW] [--backend-type TYPE] [--backend-url URL] [--model NAME] [--no-decryptor]
 ```
 
 | 參數 | 意義 / 預設 / 何時用 |
@@ -191,6 +193,7 @@ llmop init [--force] [--admin-password PW] [--backend-type TYPE] [--backend-url 
 | `--backend-type TYPE` | LLM 伺服器種類，可選 `ollama`、`vllm`、`lmstudio`、`llamacpp`、`openai`。未指定時沿用範本（Ollama）。 |
 | `--backend-url URL` | LLM 伺服器網址。預設依種類：ollama `http://127.0.0.1:11434`、vllm `http://127.0.0.1:8000`、lmstudio `http://127.0.0.1:1234`、llamacpp `http://127.0.0.1:8080`、openai `http://127.0.0.1:8000`。**LM Studio 請務必以它畫面顯示的埠號指定**。 |
 | `--model NAME` | 所有請求共用的那一個模型，例如 `qwen3.5:9b`。 |
+| `--no-decryptor` | 不設定內建的解密端。預設（有 `[secure]` 時）會把 `roles` 寫成 `[gateway, decryptor]`、建立解密端金鑰與沿用 `config.yaml` 後端的 `config.json`，並印出指紋；同一台電腦的加密 key 就能直接用，不用另外開程式或註冊碼。 |
 
 **範例**
 ```bat
@@ -256,17 +259,17 @@ llmop set-key ID [--name TEXT] [--tier NAME | --default-tier] [--note TEXT] [--e
 - 本機入口 `http://127.0.0.1:8781`（永遠開著，只在這台電腦）：管理頁、`/admin/api`、`/v1`（`server.local_keyless: true` 時免 key）、`/worker/ws`；
 - 公開入口 `http://127.0.0.1:8782/<秘密路徑>`：`/v1`、`/e2e/v1`、`/worker/ws`，**一律要 API key**；
 - 通道（只指向公開入口），可在執行中開關；
-- （若 `roles` 含 worker）worker。
+- （若 `roles` 含解密端）解密端。
 
 **語法**
 ```
-llmop serve [--tunnel | --no-tunnel] [--worker | --no-worker] [--open] [--log-level LEVEL]
+llmop serve [--tunnel | --no-tunnel] [--decryptor | --no-decryptor] [--open] [--log-level LEVEL]
 ```
 
 | 參數 | 意義 / 預設 / 何時用 |
 |---|---|
 | `--tunnel` / `--no-tunnel` | 這次啟動開 / 不開通道（不記住）。預設：管理頁或 `llmop tunnel on|off` 上次的選擇，沒選過就看 `tunnel.enabled`。 |
-| `--worker` / `--no-worker` | 是否在此程序內執行 worker。預設依 `roles` 是否含 worker。 |
+| `--decryptor` / `--no-decryptor` | 是否在此程序內執行解密端（舊名 `--worker`／`--no-worker` 仍可用）。預設依 `roles` 是否含 `decryptor`（或舊寫法 `worker`）。 |
 | `--open` | 啟動後用瀏覽器開啟管理頁。 |
 | `--log-level` | `critical` `error` `warning` `info`（預設）`debug` `trace`。 |
 
@@ -279,8 +282,11 @@ llmop serve --no-tunnel --log-level debug
 
 **注意**
 - 前景執行，關閉視窗或 Ctrl+C 即停止。
-- 結構性設定（`listeners`、`roles`）改了要重啟；後端、模型、等級、佇列、通道模式等由設定檔熱載入或在管理頁改。
-- 會在 `data\`（`server.data_dir`，或環境變數 `LLMOP_DATA_DIR` 覆寫）建立資料庫、API 連結的秘密等狀態；加密模式的 worker 私鑰在 `$LLMOP_HOME\worker\`。這些都不可外流。
+- 只有連接埠（`listeners`）與資料夾（`server.data_dir`）改了要重啟（管理頁會提醒）；後端、模型、等級、佇列、通道模式、
+  `roles` 的解密端開關都由設定檔熱載入或在管理頁改。內建解密端在 `config.yaml`、它的 `config.json` 或金鑰改了時會自動重新載入。
+- 啟動畫面有一行 `Decryptor  : …` 說明內建解密端的狀態；它公布 0 個模型、跟閘道接不同的後端、或有加密 key 卻沒有解密端上線時，
+  會印 `WARNING: …`（同樣的內容與一鍵修正在管理頁「連線」）。
+- 會在 `data\`（`server.data_dir`，或環境變數 `LLMOP_DATA_DIR` 覆寫）建立資料庫、API 連結的秘密等狀態；加密模式的解密端私鑰在 `$LLMOP_HOME\worker\`。這些都不可外流。
 - 快速通道網址每次啟動 cloudflared 都不同；想固定網址設 `tunnel.mode: named`、`tunnel.token`、`tunnel.public_url`（見 `config.example.yaml`）。
 - 啟動畫面印：管理頁、本機 `/v1`、通道狀態、設定檔與資料位置、怎麼停止。公開 API 連結只印**遮罩版**
   （主機名＋秘密路徑前 3 個字＋`…`），完整的用 `llmop tunnel show-api`。所以把輸出存成紀錄檔也不會留下秘密路徑。
@@ -316,7 +322,7 @@ llmop tunnel rotate-api --grace 600 --reason "link leaked"
 ```
 
 **注意**
-- `rotate-api` 換完後，所有使用者與加密模式 worker 的 `gateway_url`（`wss://<API 連結>/worker/ws`）都要跟著更新。
+- `rotate-api` 換完後，所有使用者與加密模式解密端的 `gateway_url`（`wss://<API 連結>/worker/ws`）都要跟著更新。
 - 對應 `.bat`：`Rotate-API-Link.bat`（portable 版，會轉給 `tunnel rotate-api`）。
 
 ### 3.7 `llmop check`
@@ -369,7 +375,7 @@ llmop tunnel rotate-api --grace 600 --reason "link leaked"
 
 經跑著的節點送一筆**加密**請求，內容含一段隨機測試字串（臨時 key，做完撤銷），再到資料夾
 （`server.data_dir`）、`$LLMOP_HOME` 與每個 `--scan` 路徑（例如存下來的紀錄檔）找這段字串：應該找不到。
-需要這台電腦有 worker（`llmop worker init`、`roles: [gateway, worker]`），或用 `--fingerprint` 指定線上 worker 的 key_id。
+需要這台電腦有解密端（`llmop decryptor init`、`roles: [gateway, decryptor]`），或用 `--fingerprint` 指定線上解密端的 key_id。
 模型伺服器自己（LM Studio、Ollama）的紀錄不在檢查範圍：跑模型的那台本來就必須解開內容。
 
 **範例**：`llmop audit exposure --with-key`、`llmop audit exposure --public`、`llmop audit canary --scan serve.log`
@@ -380,31 +386,31 @@ llmop tunnel rotate-api --grace 600 --reason "link leaked"
 
 ## 4. 加密模式指令（需要 `secure` 額外套件）
 
-沒有安裝 `secure` 套件時，`llmop worker ...` / `llmop client keygen|proxy|chat|models` 會印出一行安裝提示（`pip install "localllm-outsider-provider[secure]"`）而不是錯誤堆疊。
+沒有安裝 `secure` 套件時，`llmop decryptor ...` / `llmop client keygen|proxy|chat|models` 會印出一行安裝提示（`pip install "localllm-outsider-provider[secure]"`）而不是錯誤堆疊。
 `llmop client` 的 SDK 子指令（4.2 的第二張表）只需要 `[sdk]`。v0.3 起節點指令（`serve`、`init`…）需要 `[server]`，沒裝會印 `pip install "localllm-outsider-provider[server]"`。
 這兩組指令的狀態都放在 `$LLMOP_HOME`（見第 5 節），**包含私鑰與 API 金鑰，不可外流或放進雲端同步資料夾**。
 
-### 4.1 `llmop worker`
+### 4.1 `llmop decryptor`
 
-在本機 LLM 伺服器旁執行的 worker。檔案位置：`$LLMOP_HOME\worker\`（`config.json`、`keys.json`、`state.json`）。
+在本機 LLM 伺服器旁執行的解密端。檔案位置：`$LLMOP_HOME\worker\`（`config.json`、`keys.json`、`state.json`）。
 
 | 子指令 | 用途與注意 |
 |---|---|
-| `init` | 建立第一把金鑰（`keys.json`）與設定範本（`config.json`），印出 `key_id` 與 `public_key`。已存在則不變更。範本預設 `gateway_url` 為同機閘道 `ws://127.0.0.1:8781/worker/ws`、後端為 Ollama `http://127.0.0.1:11434`；**用 LM Studio 或 worker 在別台電腦時要手動編輯 `config.json`**。 |
+| `init [--backend-type T --backend-url URL] [--gateway-url URL] [--follow-gateway] [--config PATH]` | 建立第一把金鑰（`keys.json`）與 `config.json`，印出 `key_id`（指紋）與 `public_key`。金鑰已存在則不換。`config.json` 不存在時：找得到 `config.yaml`（`--config`、`$LLMOP_CONFIG`、目前資料夾）就寫 `"backends": "gateway"`（沿用它的後端）；給了 `--backend-type/--backend-url` 就寫那個後端（別台電腦用；LM Studio、vLLM、llama.cpp 對應 `openai`，只准本機迴圈位址）；都沒有才寫舊的 Ollama 範本。`config.json` 已存在時，這些選項只更新對應欄位（`--follow-gateway` 改成沿用閘道）。`--gateway-url wss://<API 連結>/worker/ws` 給別台電腦的解密端。 |
 | `show-key` | 印出目前金鑰與仍接受的舊金鑰（`key_id`、`public_key`、建立時間）。用戶端釘選的就是這裡的值。 |
-| `rotate-key` | 產生新金鑰並設為目前金鑰；舊金鑰仍被接受直到 `prune-keys`。之後要通知用戶端更新釘選值，並**重啟執行中的 worker**。 |
-| `prune-keys [--yes]` | **永久刪除**目前金鑰以外的舊私鑰（用它們加密的請求再也解不開）。預設會要求輸入 `yes` 確認；`--yes` 略過確認。刪除後要**重啟 worker**。 |
-| `run [--reg-token TOKEN]` | 連到閘道並開始服務。第一次執行（尚無 `state.json`）必須帶 `--reg-token llmop_reg_...`（向閘道管理員索取）；已註冊後會忽略此參數。 |
+| `rotate-key` | 產生新金鑰並設為目前金鑰；舊金鑰仍被接受直到 `prune-keys`。之後要通知用戶端更新釘選值。內建在 `llmop serve` 裡的解密端會自動換上；獨立執行的要**重啟** `llmop decryptor run`。 |
+| `prune-keys [--yes]` | **永久刪除**目前金鑰以外的舊私鑰（用它們加密的請求再也解不開）。預設會要求輸入 `yes` 確認；`--yes` 略過確認。內建的自動重新載入；獨立執行的要重啟。 |
+| `run [--reg-token TOKEN] [--config PATH]` | 連到閘道並開始服務（模型在別台電腦時用；同一台電腦 `llmop serve` 已內建）。第一次執行（尚無 `state.json`）必須帶 `--reg-token llmop_reg_...`（向閘道管理員索取）；已註冊後會忽略此參數。`backends` 是 `"gateway"` 時讀 `--config`（預設 `$LLMOP_CONFIG` 或 `./config.yaml`）的後端。公布 0 個模型時會印 WARNING 說明怎麼修。 |
 
 ```bat
-llmop worker init
-llmop worker show-key
-llmop worker run --reg-token llmop_reg_xxxxxxxx
-llmop worker rotate-key
-llmop worker prune-keys --yes
+llmop decryptor init
+llmop decryptor show-key
+llmop decryptor run --reg-token llmop_reg_xxxxxxxx
+llmop decryptor rotate-key
+llmop decryptor prune-keys --yes
 ```
 
-對應 `.bat`（portable 版）：`Start-Worker.bat`（首次自動 `worker init` 並開啟編輯 `config.json`，之後 `worker run`）。若 `roles` 含 worker，`llmop serve` 會自己帶起 worker，不需另外 `worker run`。
+對應 `.bat`（portable 版）：`Start-Worker.bat`（檔名沿用舊的；首次自動 `llmop decryptor init` 並開啟編輯 `config.json`，之後 `llmop decryptor run`）。若 `roles` 含解密端，`llmop serve` 會自己帶起解密端，不需另外執行。
 
 ### 4.2 `llmop client`
 
@@ -415,7 +421,7 @@ llmop worker prune-keys --yes
 | `keygen` | （v0.2 單一設定檔＋代理用；SDK 設定檔改用 `prepare`，見 [SDK.md](SDK.md)）建立簽章金鑰（已存在就沿用），印出 `public_key` 與 `sig_key_id`。把 `public_key` 交給管理員，貼到管理頁該 API 金鑰的「簽章公鑰」欄位，並用 `sig_key_id` 核對。 |
 | `proxy` | 在 `127.0.0.1`（預設埠 `8788`，可由 `config.json` 的 `proxy_port` 改）啟動本機 OpenAI 相容代理；其他程式把 `base_url` 指到 `http://127.0.0.1:8788` 即可。 |
 | `chat --model NAME [--max-tokens N] PROMPT` | 送出一筆請求並印出回覆。`--model` 必填；`--max-tokens` 預設取 `config.json` 的 `default_max_tokens`（1024）。 |
-| `models` | 列出已釘選 worker 提供的模型（`模型<TAB>key_id`）；沒有在線 worker 時以代碼 1 結束。 |
+| `models` | 列出已釘選解密端提供的模型（`模型<TAB>key_id`）；沒有在線解密端時以代碼 1 結束。 |
 
 ```bat
 llmop client keygen
@@ -430,11 +436,11 @@ key 一律在終端機提示輸入、不收命令列參數）。說明見 [SDK.m
 | 子指令 | 用途與注意 |
 |---|---|
 | `prepare [--profile P]` | 第一步（加密）：在本機建立這個設定檔的簽章金鑰（已存在就沿用），印出 `public_key` 與 `sig_key_id`；把 `public_key` 交給管理員 |
-| `add --api-link URL [--fingerprint FP] [--encryption required\|optional] [--test] [--profile P]` | 第二步：存下管理員建立的 key（提示輸入）、核對並釘選 worker 指紋。指紋對不上就停、不釘選 |
+| `add --api-link URL [--fingerprint FP] [--encryption required\|optional] [--test] [--profile P]` | 第二步：存下管理員建立的 key（提示輸入）、核對並釘選解密端指紋。指紋對不上就停、不釘選 |
 | `add-plain --api-link URL [--profile P] [--max-tokens N]` | 明文 key：建明文設定檔 |
 | `profiles` | 列出設定檔（API 連結只顯示主機） |
 | `set-link [--profile P] [--no-check] URL` | API 連結換了：換成服務提供者給的新連結 |
-| `pin --fingerprint FP [--profile P]` / `unpin KEY_ID [--profile P]` | 核對並釘選／取消釘選 worker 公鑰 |
+| `pin --fingerprint FP [--profile P]` / `unpin KEY_ID [--profile P]` | 核對並釘選／取消釘選解密端公鑰 |
 | `self-check [--profile P] [--fix]` | 檔案權限、連結、key、明文與沒簽章的請求是否被拒；有 FAIL 以代碼 1 結束 |
 | `forget [--profile P] [--yes]` | 刪掉本機設定檔與簽章私鑰（不撤銷伺服器上的 key；撤銷由管理員在管理頁做） |
 
@@ -453,7 +459,7 @@ key 一律在終端機提示輸入、不收命令列參數）。說明見 [SDK.m
 ```
 
 `gateway_url` 是管理員給的 API 連結（含秘密路徑，視同密碼）。API 連結更換後要同步更新。
-`pinned_workers` 的值必須由**閘道以外的管道**取得（`llmop worker show-key`），這是防止被中間人冒充的關鍵。
+`pinned_workers` 的值必須由**閘道以外的管道**取得（`llmop decryptor show-key`），這是防止被中間人冒充的關鍵。
 
 ---
 
@@ -464,7 +470,7 @@ key 一律在終端機提示輸入、不收命令列參數）。說明見 [SDK.m
 | 變數 | 作用 |
 |---|---|
 | `LLMOP_CONFIG` | 預設的 `config.yaml` 路徑（等同全域 `--config` 的預設值）。`.bat` 檔會設成專案根目錄的 `config.yaml`。 |
-| `LLMOP_HOME` | worker / client 的狀態根目錄，預設 `~/.llmop`（Windows 即使用者資料夾下的 `.llmop`）。其下 `worker\`、`client\` 放私鑰與設定。免安裝版 `.bat` 會設成 `data\llmop_home`。 |
+| `LLMOP_HOME` | 解密端 / client 的狀態根目錄，預設 `~/.llmop`（Windows 即使用者資料夾下的 `.llmop`）。其下 `worker\`、`client\` 放私鑰與設定。免安裝版 `.bat` 會設成 `data\llmop_home`。 |
 | `LLMOP_DATA_DIR` | 覆寫 `config.yaml` 的 `server.data_dir`（Docker 映像設為 `/data`）。 |
 | `LLMOP_ADMIN_PASSWORD` | `llmop init` 的管理頁密碼預設來源（免互動）。 |
 | `LLMOP_IN_CONTAINER` | 程式內有定義（Docker 環境旗標），一般使用者不用設。 |
@@ -476,7 +482,7 @@ key 一律在終端機提示輸入、不收命令列參數）。說明見 [SDK.m
 |---|---|
 | `init`、`set-password`、`hash-password` | `config.yaml`（含密碼雜湊） |
 | `serve`、`tunnel`（含 `rotate-api`）、`keys`、`create-key`、`set-key`、`revoke-key`、`usage` | `data\` 資料庫、API 連結秘密 |
-| `worker init/rotate-key/prune-keys/run` | `$LLMOP_HOME\worker\keys.json`（worker 私鑰）、`state.json` |
+| `worker init/rotate-key/prune-keys/run` | `$LLMOP_HOME\worker\keys.json`（解密端私鑰）、`state.json` |
 | `client keygen/proxy/chat/models` | `$LLMOP_HOME\client\signing_key.json`（簽章私鑰）、`config.json`（API 金鑰） |
 
 ### `.bat` 對照（`scripts\windows\`；portable 版另有 `scripts\windows\portable\`）
@@ -488,7 +494,7 @@ key 一律在終端機提示輸入、不收命令列參數）。說明見 [SDK.m
 | `Start-With-Tunnel.bat` | `llmop serve --tunnel`，另外檢查並協助安裝 cloudflared（portable 版再加 `--open`） |
 | `Check.bat` | `llmop check` |
 | `Rotate-API-Link.bat`（portable） | `llmop tunnel rotate-api %*` |
-| `Start-Worker.bat`（portable） | 首次 `llmop worker init`，之後 `llmop worker run %*` |
+| `Start-Worker.bat`（portable） | 首次 `llmop decryptor init`，之後 `llmop decryptor run %*` |
 | `Start-Client-Proxy.bat`（portable） | 首次 `llmop client keygen`，之後 `llmop client proxy` |
 | `Command-Prompt.bat`（portable） | 開一個可直接輸入 `llmop ...` 的命令視窗 |
 
@@ -501,4 +507,4 @@ key 一律在終端機提示輸入、不收命令列參數）。說明見 [SDK.m
 - **舊的 `add-user` 去哪了**：v0.4 沒有使用者帳號。舊設定檔的 `accounts` 會被忽略（admin 的密碼雜湊沿用）；在管理頁或用 `create-key` 發 key。
 - **加密模式報 `needs the secure extra`**：`pip install "localllm-outsider-provider[secure]"`。
 - **`llmop serve` 報 `needs the server extra`**（v0.3 起）：`pip install "localllm-outsider-provider[server,secure]"`。
-- **API 連結外流**：立刻 `llmop tunnel rotate-api`，並通知使用者與遠端 worker 更新連結。
+- **API 連結外流**：立刻 `llmop tunnel rotate-api`，並通知使用者與遠端解密端更新連結。

@@ -173,7 +173,7 @@ def test_portable_scripts_call_the_v02_commands():
     assert "-m llmop serve --tunnel --open" in read("Start-With-Tunnel.bat")
     assert "winget install --id Cloudflare.cloudflared" in read("Start-With-Tunnel.bat")
     worker = read("Start-Worker.bat")
-    assert "-m llmop worker init" in worker and "-m llmop worker run %*" in worker
+    assert "-m llmop decryptor init" in worker and "-m llmop decryptor run %*" in worker
     client = read("Start-Client-Proxy.bat")
     assert "-m llmop client keygen" in client and "-m llmop client proxy" in client
     assert "-m llmop tunnel rotate-api %*" in read("Rotate-API-Link.bat")

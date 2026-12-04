@@ -332,7 +332,7 @@ class Client:
         if t == "auto":
             return self.transport
         if t == "e2e" and not (self._profile.has_signing_key and self._profile.pinned_workers):
-            raise SdkError("not_pinned", "這個設定檔不能走加密：沒有簽章金鑰或沒有釘選的 worker", kind_hint="trust")
+            raise SdkError("not_pinned", "這個設定檔不能走加密：沒有簽章金鑰或沒有釘選的解密端", kind_hint="trust")
         return t
 
     # -- 模型 --------------------------------------------------------------
@@ -420,14 +420,14 @@ class Client:
         signing_key = keyfile.load(self._profile.signing_key_path)
         candidates = self._pinned_models()
         if not candidates:
-            raise SdkError("model_unavailable", "沒有任何已釘選的 worker 在線上（不會改用未釘選的金鑰）",
+            raise SdkError("model_unavailable", "沒有任何已釘選的解密端在線上（不會改用未釘選的金鑰）",
                            status=404, kind_hint="offline")
         if not isinstance(wanted, str) or wanted.strip().lower() in _ANY_MODEL:
             model, worker = candidates[0]
         else:
             hit = next(((m, w) for m, w in candidates if m == wanted), None)
             if hit is None:
-                raise SdkError("model_unavailable", f"已釘選的 worker 沒有提供模型 {wanted!r}", status=404)
+                raise SdkError("model_unavailable", f"已釘選的解密端沒有提供模型 {wanted!r}", status=404)
             model, worker = hit
         inner = {k: v for k, v in body.items() if k not in ("model", "max_tokens", "stream")}
         try:
@@ -539,10 +539,10 @@ class Client:
         """在閘道公布的 worker 公鑰裡找指紋（key_id）＝fingerprint 的那把，用公鑰重算確認後釘選。"""
         fp = (fingerprint or "").strip()
         if not fp:
-            raise SdkError("bad_request", "需要 worker 的指紋（22 個字元的 key_id）")
+            raise SdkError("bad_request", "需要解密端的指紋（22 個字元的 key_id）")
         announced = [(m, kid, pub) for m, kid, pub, _o in self._announced() if kid == fp]
         if not announced:
-            raise SdkError("fingerprint_mismatch", "伺服器沒有公布這個指紋的金鑰（worker 沒上線，或指紋打錯）；沒有釘選",
+            raise SdkError("fingerprint_mismatch", "伺服器沒有公布這個指紋的金鑰（解密端沒上線、上線了但 0 個模型，或指紋打錯）；沒有釘選",
                            kind_hint="trust")
         pubs = {pub for _m, _k, pub in announced}
         good = []
@@ -633,7 +633,7 @@ class Client:
             ok, note = check_private(f)
             add(f"檔案權限：{f.name}", ok, note)
         add("設定檔完整", p.status == "ready" and bool(p.api_key and p.api_link),
-            {"ready": "", "incomplete": "還沒釘選 worker（llmop client pin）", "revoked": "key 已撤銷"}.get(p.status, p.status))
+            {"ready": "", "incomplete": "還沒釘選解密端（llmop client pin）", "revoked": "key 已撤銷"}.get(p.status, p.status))
         if not (p.api_key and p.api_link):
             return results
         link_ok = self.link_ok()
@@ -665,7 +665,7 @@ class Client:
         """用一把隨機、沒登記過的簽章金鑰送信封：閘道必須拒絕（bad_signature）。"""
         workers = self._pinned_models()
         if not workers:
-            return False, "沒有線上的已釘選 worker，無法測"
+            return False, "沒有線上的已釘選解密端，無法測"
         model, worker = workers[0]
         stranger = crypto.generate_signing_key()
         envelope, _opener = crypto.seal_request({"messages": []}, model=model, max_tokens=1,
@@ -696,8 +696,8 @@ def _require_new(name: str, home: str | Path | None, replace_existing: bool) -> 
         # 最常見：上一次 add 在核對指紋那一步失敗（worker 沒上線、指紋打錯），連結和 key 其實已經存好了。
         # 補釘選就好；forget 會連簽章私鑰一起刪，之前交給管理員的公鑰就作廢了。
         raise SdkError("profile_exists",
-                       f"設定檔「{name}」已存在，但還沒完成（還沒釘選 worker；通常是上一次 add 在核對指紋時失敗，"
-                       f"連結和 key 已經存好了）。等 worker 上線後補上釘選：llmop client pin --profile {name} "
+                       f"設定檔「{name}」已存在，但還沒完成（還沒釘選解密端；通常是上一次 add 在核對指紋時失敗，"
+                       f"連結和 key 已經存好了）。等解密端上線後補上釘選：llmop client pin --profile {name} "
                        f"--fingerprint <指紋>。不要用 forget 重來：它會連簽章私鑰一起刪，"
                        f"之前交給管理員的公鑰就作廢，要重新 prepare 並請管理員換綁")
     raise SdkError("profile_exists",
@@ -738,7 +738,7 @@ def add_key(api_link: str, api_key: str, *, profile: str = "default", worker_fin
     if encryption not in ("required", "optional"):
         raise SdkError("bad_request", "encryption must be required or optional")
     if encryption == "required" and not worker_fingerprint:
-        raise SdkError("bad_request", "an encrypted key needs the worker fingerprint (22-character key_id "
+        raise SdkError("bad_request", "an encrypted key needs the decryptor fingerprint (22-character key_id "
                        "from the owner)")
     _require_new(profile, home, False)
     prof = store.new_profile(profile, home=home, api_link=store.check_api_link(api_link),
