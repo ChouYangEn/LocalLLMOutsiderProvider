@@ -1,6 +1,8 @@
 # LocalLLMOutsiderProvider（`llmop`）v0.4
 
 第一次用？**先看 [docs/GETTING_STARTED_PLAIN.md](docs/GETTING_STARTED_PLAIN.md)**（用人話講清楚：誰是誰、哪一串字是什麼、明文與加密怎麼選、常見錯誤怎麼辦），再照 [docs/TUTORIAL.md](docs/TUTORIAL.md) 一步一步做。
+要架設與維運（管理者），或要寫程式接 llmop（整合者）：[docs/INTEGRATION_GUIDE.md](docs/INTEGRATION_GUIDE.md)（明文與加密各一條從零到上線的清單、維運手冊、整合設計建議與上線前檢查表）；
+第一輪真機整合踩過的坑與最後走通的設定：[docs/FIELD_REPORT_2026-12.md](docs/FIELD_REPORT_2026-12.md)。
 管理頁跟文件對不上（例如找不到「解密端」卡）多半是舊版：先看那份的[第 0 節](docs/GETTING_STARTED_PLAIN.md#0-先確認版本舊版畫面跟這份對不上時看這裡)確認版本與更新方式。
 
 把自己電腦上的 **Ollama / LM Studio / vLLM / llama.cpp** 分享給少數親友或自己的 AI agent，透過 **Cloudflare 通道**對外，前面加上

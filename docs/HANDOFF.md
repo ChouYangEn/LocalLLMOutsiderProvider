@@ -1,5 +1,10 @@
 # 交接文件 — LocalLLMOutsiderProvider
 
+> **兩種用法（明文／加密）的交接在這兩份**：
+> [INTEGRATION_GUIDE.md](INTEGRATION_GUIDE.md)（管理者 runbook：架設、發 key、交付順序、維運；整合者設計指南：逾時、錯誤分類、備援、上線前檢查表）、
+> [FIELD_REPORT_2026-12.md](FIELD_REPORT_2026-12.md)（2026-12 第一輪真機整合：事件照時間順序、最後走通的設定）。
+> 名詞與逐步教學仍是 [GETTING_STARTED_PLAIN.md](GETTING_STARTED_PLAIN.md)。
+
 ## 目前狀態（v0.4.0a4，分支 `master-init`）
 
 **是什麼**：單一管理員的閘道，把本機 LLM（Ollama／LM Studio／vLLM／llama.cpp／任何 OpenAI 相容伺服器）用 API key＋每把 key 的上限
@@ -69,6 +74,8 @@ ntu_easy_llm 的 `[llop]` extra 目前仍釘 0.4.0a3；下次發版時再到它�
   程式裡的 `Client.self_check()` 公開簽名不變、維持唯讀（本體在私有的 `_self_check(send=…)`）。真機待測見 [HumanTestList.md](../HumanTestList.md)。
 - **加密端到端在真機上還沒完整走通**【待實測】：真機實測時碰到 `bad_signature`（key 綁的簽章公鑰與用戶端現在的不同），
   換綁之後的 `e2e` 設定檔 `models()`／`chat()` 還沒驗（[HumanTestList.md](../HumanTestList.md)）。
+  後續：第一輪整合紀錄 [FIELD_REPORT_2026-12.md](FIELD_REPORT_2026-12.md) 事件 7、9 記載換綁之後加密已經問得到回答；
+  HumanTestList 那一項是否打勾由實測的人決定，這裡不代勾。
 - **新手文件依真機實測補強**（2026-12-04）：[GETTING_STARTED_PLAIN.md](GETTING_STARTED_PLAIN.md) 新增第 0 節（舊版 vs 0.4.0a4 畫面對照、更新指令）、
   5.8（舊版 worker 0 個模型）、6.7（`bad_signature`）、第 11 節（一台電腦自己測的順序）、第 12 節（思考型模型）。舊版畫面的描述是讀
   `v0.4.0a3` tag 的 `page-connection.js`／`page-settings.js` 寫的，沒有開舊版的畫面截圖對照。

@@ -5,6 +5,9 @@
 
 - 想要每一步都有畫面說明的完整版：[TUTORIAL.md](TUTORIAL.md)。
 - 每個指令的全部選項：[CLI.md](CLI.md)。寫程式用：[SDK.md](SDK.md)。
+- 已經看懂名詞，要一份「管理者從零到上線＋日常維運」的清單，或要寫程式／專案接 llmop（逾時、錯誤分類、備援怎麼設計）：
+  [INTEGRATION_GUIDE.md](INTEGRATION_GUIDE.md)。
+- 第一輪真機整合照時間順序的紀錄（症狀 → 原因 → 怎麼解）與最後走通的設定：[FIELD_REPORT_2026-12.md](FIELD_REPORT_2026-12.md)。
 
 本文的網址、key、指紋**全是假的**：`<API_LINK>` 代表 `https://api.example.test/<secret-path>`，
 `<API_KEY>` 代表 `sk-llop-EXAMPLE…`，`<FINGERPRINT>` 代表 22 個字元的指紋，`<SIG_PUBLIC_KEY>` 代表 43 個字元的簽章公鑰。
