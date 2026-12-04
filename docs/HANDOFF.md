@@ -29,10 +29,11 @@ tunnel: {enabled: false, mode: quick}
 
 **模型模式**（業主尚未決定要不要保留強制單一模型，兩種都支援，由 `model` 切換）：見 [ADMIN_API.md](ADMIN_API.md)「Model allowlist」。
 
-**未在 CI 驗證的**：真正的 cloudflared 與 LM Studio（業主手動驗過）；Docker 映像沒有建過（`docker/` 可能落後於 v0.4 的指令）。
+**未在 CI 驗證的**：真正的 cloudflared 與 LM Studio（業主手動驗過）；真的模型、真的通道上的端對端流程。
+Docker：CI 的 `docker` job 會驗證 compose 檔、建映像並做冒煙測試（`--version`、預設密碼時 `serve` 拒絕啟動），但沒有在容器裡真的跑過服務；建映像時要從 GitHub 下載 cloudflared，偶爾因對方 502 失敗，重跑即可。
 
 **發布**：版本號在 `src/llmop/__init__.py`；文件裡的安裝連結指向同一版。發布＝從 `master-init` 推 tag `v<版本>`（例如
-`v0.4.0a2`），CI 會建 wheel／免安裝版並發成預發布。0.4.0a1 已於 2026-12-04 發成預發布。
+`v0.4.0a2`），CI 會建 wheel／免安裝版並發成預發布。0.4.0a1、0.4.0a2 都已於 2026-12-04 發成預發布（tag 各自指在發版那個 commit）。`master-init` 上之後的改動記在 CHANGELOG 的「Unreleased」，下一版再發。
 
 ---
 

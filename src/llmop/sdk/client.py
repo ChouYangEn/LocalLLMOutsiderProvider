@@ -1,4 +1,4 @@
-"""同步的 Client 與 enroll／add_plain，以及薄包成 async 的 AsyncClient。
+"""同步的 Client 與 prepare_key／add_key／add_plain（enroll 已在 v0.4 移除），以及薄包成 async 的 AsyncClient。
 
 HTTP 用 httpx；加密沿用 llmop.crypto（HPKE＋Ed25519）與 llmop.protocol，SDK 不自創任何演算法。
 信任規則跟 v0.2 的用戶端相同：只加密給設定檔裡釘選的 worker 公鑰；閘道公布的公鑰只拿來比對，
@@ -194,7 +194,7 @@ def _queue_info(data: dict) -> dict[str, int] | None:
 
 
 # ---------------------------------------------------------------------------
-# 帳號網站（只在 enroll／revoke／換簽章金鑰時用；密碼用完就丟）
+# 帳號網站（只給 v0.3 留下、帶帳號網址的舊設定檔做 revoke／換簽章金鑰；v0.4 沒有帳號；密碼用完就丟）
 # ---------------------------------------------------------------------------
 
 
@@ -303,7 +303,9 @@ class Client:
     def _usable(self) -> Profile:
         p = self._profile
         if p.status == "revoked" or not p.api_key:
-            raise SdkError("key_revoked", f"設定檔「{p.name}」的 API key 已撤銷；請重新 enroll", kind_hint="auth")
+            raise SdkError("key_revoked", f"設定檔「{p.name}」的 API key 已撤銷；"
+                           "請聯絡管理員重新建一把 key，再用 llmop client add 存起來（加密；簽章金鑰沒有就先 "
+                           "llmop client prepare），明文的 key 用 llmop client add-plain", kind_hint="auth")
         if not p.api_link:
             raise SdkError("profile_incomplete", "設定檔沒有 API 連結；用 llmop client set-link 設定")
         return p
@@ -678,7 +680,7 @@ class Client:
 
 
 # ---------------------------------------------------------------------------
-# 建立設定檔：enroll（帳號密碼）與 add_plain（只有一把 key）
+# 建立設定檔：prepare_key → add_key（加密）、add_plain（明文）；enroll 已移除，只留說明錯誤
 # ---------------------------------------------------------------------------
 
 

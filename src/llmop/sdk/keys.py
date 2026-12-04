@@ -24,7 +24,8 @@ def key_info(key: Ed25519PrivateKey) -> tuple[str, str]:
 
 def load(path: Path) -> Ed25519PrivateKey:
     if not path.exists():
-        raise SdkError("profile_incomplete", "這個設定檔沒有簽章金鑰（加密模式需要；請重新 enroll）")
+        raise SdkError("profile_incomplete", "這個設定檔沒有簽章金鑰（加密模式需要）：先 llmop client prepare，把印出的公鑰交給管理員建 key，"
+                       "再 llmop client add")
     try:
         data = paths.read_json(path)
         key = crypto.load_signing_private(b64u_decode(data["private_key"]))

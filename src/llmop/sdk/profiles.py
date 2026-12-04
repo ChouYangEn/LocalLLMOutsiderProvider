@@ -266,7 +266,8 @@ def load(name: str = "default", *, home: str | os.PathLike | None = None) -> Pro
     path = directory / CONFIG_NAME
     if not path.exists():
         raise SdkError("profile_not_found",
-                       f"找不到設定檔「{name}」。先執行 llmop client enroll 或 llmop client add-plain")
+                       f"找不到設定檔「{name}」。加密：先 llmop client prepare → 管理員建 key → llmop client add；"
+                       "明文：llmop client add-plain")
     try:
         data = paths.read_json(path)
         return _from_json(name, data, directory, legacy=legacy_dir is not None)

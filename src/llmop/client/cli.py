@@ -1,6 +1,6 @@
 """llmop client 的命令列。
 
-- SDK 子指令（只需要 ``[sdk]``）：enroll、add-plain、profiles、set-link、pin、unpin、self-check、revoke、forget，
+- SDK 子指令（只需要 ``[sdk]``）：prepare、add、add-plain、profiles、set-link、pin、unpin、self-check、forget，
   實作在 llmop.sdk.cli。
 - v0.2 的子指令（需要 ``[secure]``，用舊的單一設定檔 client/config.json）：keygen、proxy、chat、models。
   aiohttp 只在這幾個子指令裡才載入。

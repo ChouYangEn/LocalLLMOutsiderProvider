@@ -91,8 +91,8 @@ with Client.from_profile("home") as client:
 | kind_hint | 什麼時候 | 例 |
 |---|---|---|
 | `quota` | 額度用完 | 429 `insufficient_quota`、401 `key_exhausted`、e2e 429 `quota_exceeded`（帶 `retry_after`） |
-| `auth` | key 無效、過期、撤銷 | 401 |
-| `rate` | 太頻繁、排隊太多 | 429 `queue_wait` |
+| `auth` | key 無效、過期、撤銷；key 被管理員暫停 | 401、403 `key_disabled` |
+| `rate` | 太頻繁、排隊太多、這把 key 這個時段的 token 用完 | 429 `rate_limit_exceeded`、`tokens_limit_exceeded`、`queue_wait`（帶 `retry_after`） |
 | `link_changed` | API 連結的秘密路徑回 404 | 訊息「API 連結已更換，請向服務提供者拿新連結」 |
 | `offline` | 連不上、通道沒在跑（Cloudflare 530）、worker 斷線 | |
 | `timeout` | 逾時（Cloudflare 524、閘道 504、整體期限） | |
@@ -102,6 +102,25 @@ with Client.from_profile("home") as client:
 | `unknown` | 其他 | |
 
 `trust` 是安全問題，呼叫端不應該自動換到別的來源後默默繼續。
+
+**錯誤碼優先於 HTTP 狀態**：有認得的 `code` 就照上表分類，沒有才看狀態（401→`auth`、429→`rate`、其他 4xx→`bad_request`、
+5xx→`server`）。所以同樣是 403，`key_disabled` 是 `auth`，`encryption_required` 是 `bad_request`。
+
+**每把 key 的限制**（管理員在管理頁設，見 ADMIN_API.md）會回這幾個碼：
+
+| 碼 | HTTP | kind_hint | 意思 | 怎麼辦 |
+|---|---|---|---|---|
+| `key_disabled` | 403 | `auth` | 管理員暫停了這把 key（可以再啟用，跟撤銷不同） | 請聯絡管理員；重試沒用 |
+| `rate_limit_exceeded` | 429 | `rate` | 每分鐘或每個時段的請求數到了 | 等 `retry_after` 秒再試 |
+| `tokens_limit_exceeded` | 429 | `rate` | 這個時段的輸入或輸出 token 數到了；時段滾過去就恢復 | 等 `retry_after` 秒再試（可能是幾十分鐘） |
+
+上表是明文 `/v1` 的碼。加密 `/e2e/v1` 用同一套限制，但碼比較粗（伺服器那邊的現況，SDK 照碼分類）：
+暫停的 key 回 `unauthorized`（`auth`），請求數與 token 數到了都回 429 `quota_exceeded`（`quota`，一樣帶 `retry_after`）。
+所以用 `kind_hint` 決定要不要換來源時，`quota` 且有 `retry_after` 的，等一下也會恢復。
+
+**回應標頭**：伺服器在明文 `/v1` 的回應會帶 OpenAI 風格的 `x-ratelimit-limit-requests`、`x-ratelimit-remaining-requests`、
+`x-ratelimit-limit-tokens`、`x-ratelimit-remaining-tokens`（`*-tokens` 指輸入 token）與 `x-ratelimit-reset`（只列有設的限制）。
+**`SdkError` 目前只取 `Retry-After`（放在 `retry_after`），不帶其他標頭**；要看剩餘量用 `client.me()` 的 `account`（`GET /v1/me`；「必須加密」的 key 拿不到）。
 
 ## 5. API 連結換了
 
