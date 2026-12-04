@@ -28,7 +28,7 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
 - **終端機**＝打指令的視窗（黑色或藍色底）。Windows 內建的叫 **PowerShell**。
 - **指令**＝在終端機裡打的一行字，打完按 Enter 執行。
 - **通道**＝Cloudflare 提供的免費服務，讓外面的人可以連到你電腦上的程式，**不用改路由器、不用開防火牆**。
-  通道只通到 **API 連結**（Base URL）：程式用的網址，長得像 `https://example.trycloudflare.com/xxxxxxxx/v1`。
+  通道只通到 **API 連結**（Base URL）：程式用的網址，長得像 `https://api.example.test/<secret-path>/v1`。
   中間那段 `xxxxxxxx` 是**秘密路徑**，跟密碼一樣不能外流。管理頁永遠不會經過通道對外。
 - **API key**＝`sk-llop-` 開頭的一串字，程式用它證明「我是誰」。跟密碼一樣不能外流。
 - **管理頁**＝只有 A 自己的電腦打得開的管理網頁（`http://127.0.0.1:8781/`），有「連線」「API Keys」「儀表板」「設定」四頁。
@@ -385,7 +385,7 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
 2. **打什麼**：不用打指令。在管理頁左邊點「連線」，把**通道**開關打開。
    （也可以在第二個視窗打 `llmop tunnel on`；下次啟動會記得你的選擇。）
 3. **會看到什麼**：過幾秒到一分鐘，「連線」頁的通道狀態變成可用，並顯示對外的 API 連結；`llmop serve` 的視窗也會印出
-   `API link  : https://….trycloudflare.com/k7Q…/v1`——**秘密路徑故意只印前 3 個字**（完整的看步驟 A9）。
+   `API link  : https://api.example.test/k7Q…/v1`——**秘密路徑故意只印前 3 個字**（完整的看步驟 A9）。
    開了加密的話，還有一行 `Worker    : in-process, key_id <指紋> (clients pin this key)`。
 4. **不是這樣怎麼辦**：
    - 通道狀態顯示錯誤、訊息提到 cloudflared：cloudflared 沒裝好，回到步驟 A5。
@@ -405,8 +405,8 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
 3. **會看到什麼**：
 
    ```
-   API link : https://example.trycloudflare.com/xxxxxxxx/v1
-   Encrypted: https://example.trycloudflare.com/xxxxxxxx/e2e/v1
+   API link : https://api.example.test/<secret-path>/v1
+   Encrypted: https://api.example.test/<secret-path>/e2e/v1
    Keep it private: anyone with the link can try API keys against it.
    ```
 
@@ -612,7 +612,7 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
 2. **打什麼**（網址換成 A 給你的 API 連結）：
 
    ```powershell
-   llmop client add-plain --profile tiny --api-link https://example.trycloudflare.com/xxxxxxxx/v1
+   llmop client add-plain --profile tiny --api-link https://api.example.test/<secret-path>/v1
    ```
 
    它會問 key：
@@ -625,7 +625,7 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
 3. **會看到什麼**：
 
    ```
-   已建立明文設定檔「tiny」（sk-llop-…xxxx，https://example.trycloudflare.com/…）
+   已建立明文設定檔「tiny」（sk-llop-…xxxx，https://api.example.test/…）
    ```
 
    key 和秘密路徑都只顯示一部分，這是故意的。
@@ -651,7 +651,7 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
    - 拿到 key、API 連結、指紋之後（網址和指紋換成 A 給你的）：
 
      ```powershell
-     llmop client add --profile home --api-link https://example.trycloudflare.com/xxxxxxxx/v1 --fingerprint <22 個字元的指紋> --test
+     llmop client add --profile home --api-link https://api.example.test/<secret-path>/v1 --fingerprint <22 個字元的指紋> --test
      ```
 
      它會問 key（畫面不會顯示），**按右鍵貼上** `sk-llop-…`，按 Enter：
@@ -674,7 +674,7 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
    ```
    Saved profile 'home' (sk-llop-...xxxx)
    Worker fingerprint matches; pinned: <指紋>
-   transport: e2e  status: ready  API link: https://example.trycloudflare.com/…
+   transport: e2e  status: ready  API link: https://api.example.test/…
    test reply: …
    ```
 
@@ -763,13 +763,13 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
 2. **打什麼**（網址換成 A 給你的新連結）：
 
    ```powershell
-   llmop client set-link --profile tiny https://example.trycloudflare.com/zzzzzzzz/v1
+   llmop client set-link --profile tiny https://api.example.test/<new-secret-path>/v1
    ```
 
 3. **會看到什麼**：
 
    ```
-   已換成新的 API 連結：https://example.trycloudflare.com/…
+   已換成新的 API 連結：https://api.example.test/…
    ```
 
 4. **不是這樣怎麼辦**：
