@@ -10,7 +10,7 @@
 | `llmop-0.2.0-windows-x64-portable.zip` | Windows 免安裝版，內含 Python。**要架設服務就用這個** | 在有 Ollama／LM Studio 的 Windows 電腦上實際跑 |
 | `…whl` | Python 套件安裝檔（需要已有 Python 3.11+）。zip 裡已經有，一般不用另外裝 | 想用 `pip install` 的時候 |
 
-GitHub 上也有同樣的東西：https://github.com/ChouYangEn0401/LocalLLMOutsiderProvider 的 `dev` 分支。有網路時直接 clone 它比較簡單；bundle 是它不見時的保險。
+GitHub 上也有同樣的東西：https://github.com/ChouYangEn/LocalLLMOutsiderProvider 的 `dev` 分支。有網路時直接 clone 它比較簡單；bundle 是它不見時的保險。
 
 ## 還原成可開發的 repo
 
@@ -25,7 +25,7 @@ cd LocalLLMOutsiderProvider
 ```
 
 ```bash
-git remote set-url origin https://github.com/ChouYangEn0401/LocalLLMOutsiderProvider
+git remote set-url origin https://github.com/ChouYangEn/LocalLLMOutsiderProvider
 ```
 
 ```bash

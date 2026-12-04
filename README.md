@@ -194,7 +194,7 @@ llmop tunnel rotate-api --change-host --grace 600
 別的程式（例如 agent、聊天工具）要用這台伺服器時，裝 SDK 就好，不用裝伺服器的套件：
 
 ```bash
-pip install "localllm-outsider-provider[sdk] @ https://github.com/ChouYangEn0401/LocalLLMOutsiderProvider/releases/download/v0.4.0a3/localllm_outsider_provider-0.4.0a3-py3-none-any.whl"
+pip install "localllm-outsider-provider[sdk] @ https://github.com/ChouYangEn/LocalLLMOutsiderProvider/releases/download/v0.4.0a3/localllm_outsider_provider-0.4.0a3-py3-none-any.whl"
 ```
 
 這個套件不在 PyPI 上，所以一定要寫 GitHub Release 的 wheel 網址（只寫套件名會裝不到）。

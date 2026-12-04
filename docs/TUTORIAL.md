@@ -60,7 +60,7 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
 
 1. **做什麼**：下載並解壓縮免安裝版。
 2. **打什麼**：不用打指令。用瀏覽器打開
-   <https://github.com/ChouYangEn0401/LocalLLMOutsiderProvider/releases/tag/v0.4.0a3>，
+   <https://github.com/ChouYangEn/LocalLLMOutsiderProvider/releases/tag/v0.4.0a3>，
    下載 `llmop-0.4.0a3-windows-x64-portable.zip`。在下載的檔案上按右鍵 →「解壓縮全部」，解到一個你找得到的地方（例如「文件」）。
    解出來有**兩層資料夾**：先打開 `llmop-0.4.0a3-windows-x64-portable`，再打開裡面的 `llmop-0.4.0a3`（看得到 `Start.bat`、`Command-Prompt.bat` 的那一層）。
    **雙擊 `Command-Prompt.bat`**。
@@ -109,7 +109,7 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
    ```
 
    ```powershell
-   python -m pip install "localllm-outsider-provider[server,secure] @ https://github.com/ChouYangEn0401/LocalLLMOutsiderProvider/releases/download/v0.4.0a3/localllm_outsider_provider-0.4.0a3-py3-none-any.whl"
+   python -m pip install "localllm-outsider-provider[server,secure] @ https://github.com/ChouYangEn/LocalLLMOutsiderProvider/releases/download/v0.4.0a3/localllm_outsider_provider-0.4.0a3-py3-none-any.whl"
    ```
 
    ```powershell
@@ -124,7 +124,7 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
 
 4. **不是這樣怎麼辦**：
    - 啟用虛擬環境時出現紅字「**因為這個系統上已停用指令碼執行**」：先打 `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass`（只對這個視窗有效），再打一次 `.\.venv\Scripts\Activate.ps1`。
-   - 想從原始碼裝（要先裝 git）：`git clone https://github.com/ChouYangEn0401/LocalLLMOutsiderProvider.git`，`cd LocalLLMOutsiderProvider`，
+   - 想從原始碼裝（要先裝 git）：`git clone https://github.com/ChouYangEn/LocalLLMOutsiderProvider.git`，`cd LocalLLMOutsiderProvider`，
      建好虛擬環境後 `python -m pip install -e ".[server,secure]"`。
    - `llmop` 說 `needs the server extra`：安裝那行的 `[server,secure]` 漏了，重打一次。
    - **以後每次重開 PowerShell**，都要先 `cd $HOME\llmop-server`，再打 `.\.venv\Scripts\Activate.ps1`。
@@ -500,7 +500,7 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
 2. **打什麼**：
 
    ```powershell
-   python -m pip install "localllm-outsider-provider[sdk] @ https://github.com/ChouYangEn0401/LocalLLMOutsiderProvider/releases/download/v0.4.0a3/localllm_outsider_provider-0.4.0a3-py3-none-any.whl"
+   python -m pip install "localllm-outsider-provider[sdk] @ https://github.com/ChouYangEn/LocalLLMOutsiderProvider/releases/download/v0.4.0a3/localllm_outsider_provider-0.4.0a3-py3-none-any.whl"
    ```
 
    裝好後：

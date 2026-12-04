@@ -533,7 +533,7 @@ WARNING: decryptor 'this computer' is online but announces 0 models: encrypted r
 **安裝**（需要 Python 3.11 以上；詳細步驟見 [TUTORIAL 步驟 B1–B3](TUTORIAL.md#步驟-b1打開-powershell確認-python)）：
 
 ```
-python -m pip install "localllm-outsider-provider[sdk] @ https://github.com/ChouYangEn0401/LocalLLMOutsiderProvider/releases/download/v0.4.0a3/localllm_outsider_provider-0.4.0a3-py3-none-any.whl"
+python -m pip install "localllm-outsider-provider[sdk] @ https://github.com/ChouYangEn/LocalLLMOutsiderProvider/releases/download/v0.4.0a3/localllm_outsider_provider-0.4.0a3-py3-none-any.whl"
 ```
 
 下面一直出現的 `--profile <名稱>`：**設定檔（profile）**＝在你電腦上幫「這一組連結＋key」取的名字，例如 `home`。
