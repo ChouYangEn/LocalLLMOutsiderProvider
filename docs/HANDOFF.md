@@ -42,10 +42,9 @@ Docker：CI 的 `docker` job 會驗證 compose 檔、建映像並做冒煙測試
 
 **發布**：版本號在 `src/llmop/__init__.py`；文件裡的安裝連結指向同一版。發布＝從 `master-init` 推 tag `v<版本>`（例如
 `v0.4.0a4`），CI 會建 wheel／免安裝版並發成預發布。0.4.0a1、0.4.0a2、0.4.0a3 都已於 2026-12-04 發成預發布（tag 各自指在發版那個 commit）。
-**0.4.0a4 已在 repo 裡準備好**（版本號、文件的安裝連結與檔名、CHANGELOG 的 `0.4.0a4（預發布）` 段）：tag `v0.4.0a4` 要指在含
-`__version__ = "0.4.0a4"` 的那個 commit，推上去、CI 發成預發布之後才算發布；在那之前文件裡 0.4.0a4 的下載連結打不開。
+**0.4.0a4 已於 2026-12-04 發成預發布**（tag `v0.4.0a4`；資產有免安裝版 zip、wheel、sdist），文件裡 0.4.0a4 的下載連結都可以用。
 之後的改動記在 CHANGELOG 的「Unreleased」，下一版再發。CI 的 docker job 從 0.4.0a3 起會重試下載 cloudflared。
-ntu_easy_llm 的 `[llop]` extra 目前釘 0.4.0a3；0.4.0a4 發布後要它那邊另外改釘版網址。
+ntu_easy_llm 的 `[llop]` extra 目前仍釘 0.4.0a3；下次發版時再到它那邊改釘版網址。
 
 **GitHub 帳號**：已改名為 `ChouYangEn`，舊帳號名只靠 GitHub 轉址，被別人註冊就會失效。文件、`pyproject.toml`、CI 一律寫新帳號名，
 `tests/test_github_owner.py` 會擋追蹤中的檔案再出現舊帳號名當 repo owner（git 作者的 noreply 信箱除外）。
