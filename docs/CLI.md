@@ -435,12 +435,12 @@ key 一律在終端機提示輸入、不收命令列參數）。說明見 [SDK.m
 
 | 子指令 | 用途與注意 |
 |---|---|
-| `prepare [--profile P]` | 第一步（加密）：在本機建立這個設定檔的簽章金鑰（已存在就沿用），印出 `public_key` 與 `sig_key_id`；把 `public_key` 交給管理員 |
-| `add --api-link URL [--fingerprint FP] [--encryption required\|optional] [--test] [--profile P]` | 第二步：存下管理員建立的 key（提示輸入）、核對並釘選解密端指紋。指紋對不上就停、不釘選 |
+| `prepare [--profile P]` | 第一步（加密）：在本機建立這個設定檔的簽章金鑰（已存在就沿用：印 `Reusing the signing key …`，**不會換掉**），印出 `public_key`（43 字元）與 `sig_key_id`（22 字元）；把 `public_key` 交給管理員。之後隨時可以再跑一次看「現在是哪一把」（例如對 `bad_signature` 時） |
+| `add --api-link URL [--fingerprint FP] [--encryption required\|optional] [--test] [--profile P]` | 第二步：存下管理員建立的 key（提示輸入）、核對並釘選解密端指紋。指紋對不上就停、不釘選，但連結和 key **已經存下**（`incomplete`），之後用 `pin` 補，不要 `forget` |
 | `add-plain --api-link URL [--profile P] [--max-tokens N]` | 明文 key：建明文設定檔 |
 | `profiles` | 列出設定檔（API 連結只顯示主機） |
-| `set-link [--profile P] [--no-check] URL` | API 連結換了：換成服務提供者給的新連結 |
-| `pin --fingerprint FP [--profile P]` / `unpin KEY_ID [--profile P]` | 核對並釘選／取消釘選解密端公鑰 |
+| `set-link [--profile P] [--no-check] URL` | API 連結換了：換成服務提供者給的新連結。**每個設定檔各換一次**；長駐的程式要重開才讀得到 |
+| `pin --fingerprint FP [--profile P]` / `unpin KEY_ID [--profile P]` | 核對並釘選／取消釘選解密端公鑰。`add` 在指紋那步失敗後用 `pin` 補（成功印 `已釘選：<指紋>（模型：…）`，`profiles` 變成 `ready`） |
 | `self-check [--profile P] [--fix]` | 檔案權限、連結、key、明文與沒簽章的請求是否被拒；有 FAIL 以代碼 1 結束 |
 | `forget [--profile P] [--yes]` | 刪掉本機設定檔與簽章私鑰（不撤銷伺服器上的 key；撤銷由管理員在管理頁做） |
 
@@ -508,3 +508,9 @@ key 一律在終端機提示輸入、不收命令列參數）。說明見 [SDK.m
 - **加密模式報 `needs the secure extra`**：`pip install "localllm-outsider-provider[secure]"`。
 - **`llmop serve` 報 `needs the server extra`**（v0.3 起）：`pip install "localllm-outsider-provider[server,secure]"`。
 - **API 連結外流**：立刻 `llmop tunnel rotate-api`，並通知使用者與遠端解密端更新連結。
+- **管理頁沒有「解密端」卡、看到的是「佇列與加密」卡**：那是 0.4.0a3 以前的舊版。`llmop --version` 確認後更新，見
+  [GETTING_STARTED_PLAIN.md 第 0 節](GETTING_STARTED_PLAIN.md#0-先確認版本舊版畫面跟這份對不上時看這裡)。
+- **加密的 `chat` 回 `bad_signature`（`簽章公鑰與標頭的 sig_key_id 不符`）**：管理頁那把 key 綁的簽章公鑰不是用戶端現在那一把。
+  用戶端 `llmop client prepare --profile P`（只印出現有的）→ 管理員 `llmop set-key <ID> --sig-key <公鑰>` 或在管理頁換綁 →
+  管理頁的「簽章金鑰 ID」要等於用戶端的 `sig_key_id`。見 [GETTING_STARTED_PLAIN.md 6.7](GETTING_STARTED_PLAIN.md#67-加密送出去回-bad_signature簽章公鑰對不上)。
+- **會先思考的模型回空白**：`max_tokens` 太小（SDK 預設 4096），建議 8192 以上；明文約 100 秒會被切斷，長回答走加密。
