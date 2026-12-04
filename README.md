@@ -1,6 +1,6 @@
 # LocalLLMOutsiderProvider（`llmop`）v0.4
 
-第一次用？看 [docs/TUTORIAL.md](docs/TUTORIAL.md)
+第一次用？**先看 [docs/GETTING_STARTED_PLAIN.md](docs/GETTING_STARTED_PLAIN.md)**（用人話講清楚：誰是誰、哪一串字是什麼、明文與加密怎麼選、常見錯誤怎麼辦），再照 [docs/TUTORIAL.md](docs/TUTORIAL.md) 一步一步做。
 
 把自己電腦上的 **Ollama / LM Studio / vLLM / llama.cpp** 分享給少數親友或自己的 AI agent，透過 **Cloudflare 通道**對外，前面加上
 **API key、每把 key 的用量上限與冷卻、排隊**。API 跟 OpenAI 相容。只有**一個模型**：請求裡的 `model` 一律換成 `config.yaml` 設定的那一個。
@@ -50,7 +50,7 @@
 不需要先裝 Python。
 
 1. 準備好 LLM：Ollama（`ollama pull qwen3.5:9b`）或 LM Studio（載入模型、開啟本機伺服器）。
-2. 下載 `llmop-0.2.0-windows-x64-portable.zip`（或更新的版本），解壓縮到任意資料夾。
+2. 到 GitHub Releases 下載最新的 `llmop-<版本>-windows-x64-portable.zip`，解壓縮到任意資料夾。
 3. 雙擊 `Start.bat`。第一次會問：用哪一種 LLM 伺服器、模型名稱、管理頁密碼，然後建立 `config.yaml`，打開管理頁。
 4. 在管理頁 `http://127.0.0.1:8781/` 登入，建立 API key；要對外時打開「通道」開關（沒有 cloudflared 的話，
    `Start-With-Tunnel.bat` 會問要不要用 winget 安裝）。

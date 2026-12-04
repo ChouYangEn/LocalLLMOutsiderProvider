@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- 文件：新增 `docs/GETTING_STARTED_PLAIN.md`（先看這份）——用人話說明角色（管理員／worker／用戶端／模型後端）、
+  名詞對照（API 連結、API key、註冊碼、worker 指紋、簽章公鑰；註冊碼≠指紋≠簽章公鑰）、明文與加密怎麼選、
+  管理員／worker／用戶端三篇的完整步驟、worker 設定檔怎麼把後端改成 LM Studio、逐步勾選清單、常見錯誤對照表、
+  2026-12 真機實測的已知行為。README 與 `docs/TUTORIAL.md` 開頭連到它；TUTORIAL 修正幾處與程式不符的訊息，
+  並補上「`add` 指紋沒對上時用 `pin` 補、不要 `forget`（會連簽章私鑰一起刪）」。只改文件，程式不變。
+
 ## 0.4.0a3（預發布）
 
 - Docker：下載 cloudflared 失敗會重試，並確認下載的執行檔能跑（CI 的 docker job 曾因對方暫時回 502 失敗）。
