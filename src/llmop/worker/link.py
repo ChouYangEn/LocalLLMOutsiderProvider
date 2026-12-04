@@ -1,6 +1,6 @@
-"""與閘道之間的 WebSocket 連線：註冊、hello、接收請求、定期更新模型清單、斷線重連。
+"""解密端（原 worker）與閘道之間的 WebSocket 連線：註冊、hello、接收請求、定期更新模型清單、斷線重連。
 
-worker 只主動撥出連線，不開任何監聽 socket，所以在 NAT 後面也能運作。
+解密端只主動撥出連線，不開任何監聽 socket，所以在 NAT 後面也能運作。
 """
 
 from __future__ import annotations
@@ -40,8 +40,9 @@ class HandshakeFailed(Exception):
 
 
 _UNAUTHORIZED = {
-    "register": "閘道拒絕了註冊權杖（可能已使用過或已過期）。請在閘道管理介面產生新的權杖，再以 --reg-token 執行。",
-    "hello": "閘道拒絕了這台 worker 的憑證。如果 worker 已在閘道被刪除，請刪除 state.json 並以新的 --reg-token 重新註冊。",
+    "register": "閘道拒絕了註冊碼（可能已使用過或已過期）。請在閘道管理頁「設定 › 解密端」撤銷那筆「等待註冊」、"
+                "重新新增拿新的註冊碼，再以 --reg-token 執行。",
+    "hello": "閘道拒絕了這台解密端的憑證。如果它已在閘道被撤銷，請刪除 state.json 並以新的 --reg-token 重新註冊。",
 }
 
 _RETRYABLE = (aiohttp.ClientError, OSError, asyncio.TimeoutError, ProtocolError, HandshakeFailed)
@@ -91,7 +92,7 @@ class Link:
         state = load_state(self.state_path)
         if state is None:
             if not self.reg_token:
-                raise LinkStopped("這台 worker 尚未註冊：第一次執行請加上 --reg-token")
+                raise LinkStopped("這台解密端尚未註冊：第一次執行請加上 --reg-token")
             await ws.send_json(protocol.register(self.reg_token))
             frame = await self._expect(ws, "registered", stage="register")
             state = WorkerState(worker_id=frame["worker_id"], worker_token=frame["worker_token"])
@@ -104,6 +105,15 @@ class Link:
         await self._expect(ws, "ready", stage="hello")
         self._announced = models
         log.info("已連上閘道：worker_id=%s，%d 把金鑰，%d 個模型", state.worker_id, len(keys), len(models))
+        if not models:
+            self._warn_no_models()
+
+    def _warn_no_models(self) -> None:
+        where = "、".join(b.name for b in self.backends) or "（沒有後端）"
+        log.warning("解密端公布 0 個模型：加密請求全部會失敗（用戶端會看到 fingerprint_mismatch）。"
+                    "它問的是 %s。請確認模型軟體開著、模型已載入，以及設定檔 backends 的類型與埠號正確"
+                    "（同一台電腦：backends 設成 \"gateway\" 就會沿用閘道 config.yaml 的後端）。每 %d 秒會自動再問一次。",
+                    where, int(self.refresh_seconds))
 
     async def _expect(self, ws: aiohttp.ClientWebSocketResponse, expected: str, *, stage: str) -> dict:
         msg = await ws.receive(timeout=HANDSHAKE_TIMEOUT)
@@ -175,6 +185,8 @@ class Link:
                 await self._send(ws, lock, protocol.models(models))
                 self._announced = models
                 log.info("模型清單已更新：%s", ", ".join(models) or "（無）")
+                if not models:
+                    self._warn_no_models()
 
     async def refresh_routes(self) -> list[str]:
         """重新查詢後端的模型、更新請求處理器的路由，回傳排序後的模型名稱。"""

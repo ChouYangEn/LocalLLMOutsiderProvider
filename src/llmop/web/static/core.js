@@ -108,6 +108,8 @@ export async function api(method, path, body) {
 }
 
 // ------------------------------------------------------------------ labels
+// The decryptor (formerly "worker") - same names as src/llmop/terms.py (a test checks it).
+export const TERMS = {decryptor: "解密端", decryptorEn: "decryptor"};
 export const KEY_STATES = {
   active: ["使用中", "good"],
   disabled: ["已停用", "neutral"],

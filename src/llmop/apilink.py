@@ -444,7 +444,7 @@ class ApiLink:
 
 
 def worker_ws_url(link_url: str) -> str:
-    """``<api-host>/<gate>`` -> the ``gateway_url`` a remote worker needs
+    """``<api-host>/<gate>`` -> the ``gateway_url`` a decryptor on another computer needs
     (``wss://<api-host>/<gate>/worker/ws``). Never log the result."""
     url = (link_url or "").rstrip("/")
     if url.startswith("https://"):
@@ -455,10 +455,11 @@ def worker_ws_url(link_url: str) -> str:
 
 
 REMOTE_WORKER_REMINDER = (
-    "Remote workers (llmop worker run on another computer) connect through the API "
-    "link: set gateway_url in their worker config.json to the new address and restart "
-    "them. Workers still connected through the old link are disconnected once the old "
-    "link stops working. A worker on this computer is not affected."
+    "Decryptors on other computers (llmop decryptor run) connect through the API "
+    "link: set gateway_url in their config.json to the new address and restart them. "
+    "Those still connected through the old link are disconnected once the old link "
+    "stops working. The built-in decryptor on this computer is not affected. Clients: "
+    "llmop client set-link --profile <name> <new link>."
 )
 
 

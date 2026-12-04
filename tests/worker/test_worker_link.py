@@ -184,7 +184,7 @@ async def test_cli_run_exits_nonzero_on_unauthorized(home, keystore, gateway, ol
     assert code == 1
     captured = capsys.readouterr()
     assert keystore.current_key().public_key in captured.out
-    assert "worker 已停止" in captured.err
+    assert "解密端已停止" in captured.err
 
 
 async def test_max_concurrency_one_serialises_backend_calls(keystore, signing_key, gateway, ollama, start_worker):

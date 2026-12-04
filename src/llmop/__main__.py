@@ -2,8 +2,9 @@
 
 Dispatch only:
 
-* ``worker`` / ``client`` go to the E2E role CLIs (``llmop.<role>.cli:main``); when the
-  ``secure`` extra is missing they print a one-line install hint instead of a traceback.
+* ``decryptor`` (old name ``worker``, still accepted) / ``client`` go to the E2E role
+  CLIs (``llmop.worker.cli`` / ``llmop.client.cli``); when the ``secure`` extra is
+  missing they print a one-line install hint instead of a traceback.
 * ``gateway run`` / ``gateway init`` are aliases of ``serve`` / ``init`` (the v0.1
   encrypted gateway is now part of the node).
 * anything else goes to the node CLI (``llmop.cli:main``); without the ``server`` extra
@@ -15,8 +16,10 @@ from __future__ import annotations
 import importlib
 import sys
 
-ROLES = ("gateway", "worker", "client")
-SECURE_ROLES = ("worker", "client")
+ROLES = ("gateway", "decryptor", "worker", "client")
+SECURE_ROLES = ("decryptor", "worker", "client")
+#: command -> module (``llmop worker`` is the old name of ``llmop decryptor``)
+ROLE_MODULES = {"decryptor": "worker", "worker": "worker", "client": "client"}
 SECURE_DEPS = ("cryptography", "aiohttp", "websockets", "yarl", "multidict")
 INSTALL_HINT = 'pip install "localllm-outsider-provider[secure]"'
 SERVER_DEPS = ("fastapi", "uvicorn", "starlette", "pydantic", "yaml")
@@ -90,14 +93,16 @@ def main(argv: list[str] | None = None) -> int:
             print(f"llmop gateway needs the server extra: {SERVER_HINT}", file=sys.stderr)
             return 2
     if args and args[0] in SECURE_ROLES:
-        role = args[0]
+        role = ROLE_MODULES[args[0]]
         module_name = f"llmop.{role}.cli"
         try:
             module = importlib.import_module(module_name)
+            if role == "worker":
+                return module.main(args[1:], invoked_as=args[0]) or 0
             return module.main(args[1:]) or 0
         except ModuleNotFoundError as exc:
             if _missing_secure(exc):
-                print(f"llmop {role} needs the secure extra: {INSTALL_HINT}", file=sys.stderr)
+                print(f"llmop {args[0]} needs the secure extra: {INSTALL_HINT}", file=sys.stderr)
                 return 2
             # Only intercept a missing role module; other errors propagate.
             if exc.name not in (f"llmop.{role}", module_name):

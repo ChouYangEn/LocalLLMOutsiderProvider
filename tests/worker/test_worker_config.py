@@ -131,4 +131,4 @@ def test_run_refuses_to_start_with_bad_config(home, keystore, capsys, overrides,
 
 def test_run_without_config_fails_cleanly(home, capsys):
     assert cli.main(["run"]) == 1
-    assert "llmop worker init" in capsys.readouterr().err
+    assert "llmop decryptor init" in capsys.readouterr().err

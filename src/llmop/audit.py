@@ -482,9 +482,10 @@ def canary(cfg: Any, store: Any, *, http: httpx.Client, scan: Iterable[Path] = (
             except Exception:
                 continue
         if worker is None:
-            why = f"no online worker with key_id {fingerprint}" if fingerprint else "no online worker"
+            why = (f"no online decryptor with key_id {fingerprint}" if fingerprint
+                   else "no online decryptor")
             report.add("canary.worker", FAIL, "send an encrypted test request",
-                       f"{why} (llmop worker init, roles: [gateway, worker], or --fingerprint)")
+                       f"{why} (llmop decryptor init, roles: [gateway, decryptor], or --fingerprint)")
         else:
             model, pub = worker
             body = {"messages": [{"role": "user", "content": f"Reply with OK. {marker}"}]}

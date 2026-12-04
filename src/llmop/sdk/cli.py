@@ -26,9 +26,9 @@ def add_commands(sub: argparse._SubParsersAction) -> None:
     _profile_arg(p)
 
     p = sub.add_parser("add", help="step 2: save the API key the owner created (key is asked, hidden), "
-                       "check and pin the worker fingerprint")
+                       "check and pin the decryptor fingerprint")
     p.add_argument("--api-link", required=True, help="API link (https://…/<secret path>)")
-    p.add_argument("--fingerprint", help="worker fingerprint (22-character key_id, from the owner)")
+    p.add_argument("--fingerprint", help="decryptor fingerprint (22-character key_id, from the owner)")
     p.add_argument("--encryption", choices=("required", "optional"), default="required")
     p.add_argument("--test", action="store_true", help="send one test request afterwards")
     _profile_arg(p)
@@ -45,11 +45,11 @@ def add_commands(sub: argparse._SubParsersAction) -> None:
     p.add_argument("--no-check", action="store_true", help="不試連")
     _profile_arg(p)
 
-    p = sub.add_parser("pin", help="核對並釘選一把 worker 公鑰（指紋由服務提供者用另一個管道給）")
+    p = sub.add_parser("pin", help="核對並釘選一把解密端公鑰（指紋由服務提供者用另一個管道給）")
     p.add_argument("--fingerprint", required=True, help="22 字元的 key_id")
     _profile_arg(p)
 
-    p = sub.add_parser("unpin", help="取消釘選一把 worker 公鑰")
+    p = sub.add_parser("unpin", help="取消釘選一把解密端公鑰")
     p.add_argument("key_id", help="要取消的指紋")
     _profile_arg(p)
 
@@ -118,7 +118,7 @@ def _run(cmd: str, args: argparse.Namespace) -> int:
                          encryption=args.encryption, test=args.test)
         print(f"Saved profile '{result.profile}' ({result.key_display})")
         if result.pinned:
-            print(f"Worker fingerprint matches; pinned: {', '.join(result.pinned)}")
+            print(f"Decryptor fingerprint matches; pinned: {', '.join(result.pinned)}")
         print(f"transport: {result.transport}  status: {result.status}  API link: {result.api_link_display}")
         if result.test_reply is not None:
             if result.test_reply.strip():

@@ -15,6 +15,7 @@
     llmop tunnel show-api          print the current public API link
     llmop audit exposure|canary    nothing reachable that should not be; no plaintext in data/logs
     llmop gateway run | init       aliases of serve | init
+    llmop decryptor init|run|...   the decryptor (old name: llmop worker); llmop serve has one built in
 
 The global ``--config PATH`` (default: ``$LLMOP_CONFIG`` or ``config.yaml``) may be
 given before or after the command. ``$LLMOP_DATA_DIR`` overrides
@@ -277,6 +278,35 @@ def _example_text() -> str:
         raise CliError("the example config is missing from this installation", 2) from exc
 
 
+def _secure_installed() -> bool:
+    try:
+        import llmop.worker.keystore  # noqa: F401  (needs the secure extra)
+    except ImportError:
+        return False
+    return True
+
+
+def _setup_decryptor(config_path: Path) -> str | None:
+    """The built-in decryptor's keys and config.json (backends follow config.yaml).
+    Existing files are kept (an old untouched default follows config.yaml anyway).
+    Returns the fingerprint (key_id), or None when it could not be done."""
+    from . import paths, terms
+    from .worker.config import FOLLOW_GATEWAY, default_config
+    from .worker.keystore import init_keys
+
+    try:
+        home = paths.home(terms.LEGACY_NAME)
+        store, _ = init_keys(home / "keys.json")
+        cfg_file = home / "config.json"
+        if not cfg_file.exists():
+            paths.write_json(cfg_file, default_config(FOLLOW_GATEWAY), secret=True)
+        return store.current_key().key_id
+    except Exception as exc:  # never fail init for the optional decryptor
+        _warn(f"the built-in decryptor was not set up ({type(exc).__name__}: {exc}); later: "
+              "llmop decryptor init")
+        return None
+
+
 # ---------------------------------------------------------------- commands
 def cmd_init(args) -> int:
     path = _config_path(args)
@@ -293,6 +323,10 @@ def cmd_init(args) -> int:
         if not model or any(c in model for c in "\r\n"):
             raise CliError("--model must be a model name, e.g. qwen3.5:9b", 2)
         changes[("model",)] = model
+    decryptor = not getattr(args, "no_decryptor", False) and _secure_installed()
+    if decryptor:
+        # encrypted keys work on this computer without another program or a token
+        changes[("roles",)] = ["gateway", "decryptor"]
     text, kept = configedit.set_values(text, changes)
     if args.backend_type or args.backend_url:
         btype = (args.backend_type or "ollama").lower()
@@ -311,6 +345,13 @@ def cmd_init(args) -> int:
     _out("     admin page login: the password you just typed")
     if backend:
         _out(f"     LLM backend: {backend.type} at {backend.base_url}")
+    fingerprint = _setup_decryptor(path) if decryptor else None
+    if fingerprint:
+        _out("     decryptor  : built in (encrypted keys work on this computer; it uses the same")
+        _out("                  LLM backend as config.yaml; no extra program, no registration token)")
+        _out(f"     fingerprint: {fingerprint}   (give it to users of encrypted keys, also on the admin page)")
+    elif not getattr(args, "no_decryptor", False) and not decryptor:
+        _out('     decryptor  : off (needs: pip install "localllm-outsider-provider[secure]"); plain keys work')
     _out("")
     _out("Next steps:")
     _out("  1. Make sure your LLM server runs (Ollama: 11434; LM Studio: the port LM Studio shows,")
@@ -353,7 +394,7 @@ def cmd_set_password(args) -> int:
 
 
 def cmd_serve(args) -> int:
-    """The node: both listeners, the tunnel switch, the worker (see llmop.node)."""
+    """The node: both listeners, the tunnel switch, the decryptor (see llmop.node)."""
     cfg = _load(args)
     errors, warnings = preflight(cfg)
     for w in warnings:
@@ -797,6 +838,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--backend-type", choices=BACKEND_TYPES, help="type of your LLM server (default ollama)")
     sp.add_argument("--backend-url", metavar="URL", help="URL of your LLM server, e.g. http://127.0.0.1:11434")
     sp.add_argument("--model", metavar="NAME", help="the one model every request uses, e.g. qwen3.5:9b")
+    sp.add_argument("--no-decryptor", action="store_true",
+                    help="do not set up the built-in decryptor (only plain keys on this computer)")
 
     sp = add("hash-password", cmd_hash_password, "print a password hash to paste into config.yaml")
     sp.add_argument("--password", metavar="PW", help="the password (default: ask, hidden)")
@@ -807,12 +850,13 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--generate", action="store_true", help="generate a random password and print it")
 
     sp = add("serve", cmd_serve, "run everything: admin page + local API, public API, tunnel "
-             "switch and worker")
+             "switch and the built-in decryptor")
     sp.add_argument("--tunnel", action=argparse.BooleanOptionalAction, default=None,
                     help="start with the tunnel on (--tunnel) or off (--no-tunnel); default: "
                          "as the admin page last left it, else tunnel.enabled")
-    sp.add_argument("--worker", action=argparse.BooleanOptionalAction, default=None,
-                    help="run the worker in this process (default: roles has worker)")
+    sp.add_argument("--decryptor", "--worker", dest="worker", action=argparse.BooleanOptionalAction,
+                    default=None, help="run the built-in decryptor (encrypted keys) in this "
+                    "process (default: roles has decryptor; --worker is the old name)")
     sp.add_argument("--open", action="store_true", help="open the admin page in the browser")
     sp.add_argument("--log-level", choices=LOG_LEVELS, default="info")
 
@@ -874,7 +918,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--scan", action="append", default=[], metavar="PATH",
                     help="canary: also search this log file / folder (repeatable)")
     sp.add_argument("--fingerprint", metavar="KEY_ID",
-                    help="canary: worker key_id to encrypt for (default: this computer's worker)")
+                    help="canary: decryptor key_id (fingerprint) to encrypt for (default: this "
+                         "computer's decryptor)")
     sp.add_argument("--timeout", type=float, default=120.0, metavar="SECONDS",
                     help="canary: how long to wait for the answer (default 120)")
     sp.add_argument("--json", action="store_true", help="print the result as JSON")
