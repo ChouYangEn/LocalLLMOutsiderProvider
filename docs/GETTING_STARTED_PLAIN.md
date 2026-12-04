@@ -1,7 +1,7 @@
 # 先看這份：用人話把 llmop 接起來
 
 這份寫給**不是工程師、只想把東西接起來的人**。先看懂「誰是誰、哪串字是什麼」，再照清單做。
-以 **0.4.0a3 之後的開發版**為準（解密端改名、同機內建、管理頁一鍵設定）。
+以 **0.4.0a4**（預發布版）為準（解密端改名、同機內建、管理頁一鍵設定）。
 
 - 想要每一步都有畫面說明的完整版：[TUTORIAL.md](TUTORIAL.md)。
 - 每個指令的全部選項：[CLI.md](CLI.md)。寫程式用：[SDK.md](SDK.md)。
@@ -144,7 +144,7 @@ llmop --version
 **會看到：**
 
 ```
-llmop 0.4.0a3
+llmop 0.4.0a4
 ```
 
 **出錯怎麼辦**：`python\python.exe is missing` → 壓縮檔沒有整個解開，重新「解壓縮全部」。
@@ -224,7 +224,7 @@ llmop serve --open
 
 ```
 ==================================================================
-  llmop 0.4.0a3 - Local LLM Outsider Provider
+  llmop 0.4.0a4 - Local LLM Outsider Provider
 
   Admin page : http://127.0.0.1:8781/   (this computer only)
   Local API  : http://127.0.0.1:8781/v1   (API key optional)
@@ -533,7 +533,7 @@ WARNING: decryptor 'this computer' is online but announces 0 models: encrypted r
 **安裝**（需要 Python 3.11 以上；詳細步驟見 [TUTORIAL 步驟 B1–B3](TUTORIAL.md#步驟-b1打開-powershell確認-python)）：
 
 ```
-python -m pip install "localllm-outsider-provider[sdk] @ https://github.com/ChouYangEn0401/LocalLLMOutsiderProvider/releases/download/v0.4.0a3/localllm_outsider_provider-0.4.0a3-py3-none-any.whl"
+python -m pip install "localllm-outsider-provider[sdk] @ https://github.com/ChouYangEn/LocalLLMOutsiderProvider/releases/download/v0.4.0a4/localllm_outsider_provider-0.4.0a4-py3-none-any.whl"
 ```
 
 下面一直出現的 `--profile <名稱>`：**設定檔（profile）**＝在你電腦上幫「這一組連結＋key」取的名字，例如 `home`。
@@ -1014,7 +1014,7 @@ print(reply.choices[0].message.content)
 6. **快速通道的網址每次啟動都不同。** key、指紋、簽章金鑰都不受影響，只有 API 連結要換。
 7. **明文直連的長回答約 100 秒被切斷（524）；加密用輪詢，不受影響。**
 8. **思考型模型在 `max_tokens` 太小時回空白。** 建議至少 4096。
-9. **用 LM Studio 時，`GET <API 連結>/v1/models` 會帶 `context_length`**（開發版起）：是 LM Studio **目前載入**的 context，
+9. **用 LM Studio 時，`GET <API 連結>/v1/models` 會帶 `context_length`**（0.4.0a4 起）：是 LM Studio **目前載入**的 context，
    不是模型的最大值；沒載入的模型不帶這個欄位。程式可以用它決定一次塞多少內容。加密入口的模型清單目前還沒有這個欄位。
 
 ---

@@ -198,7 +198,7 @@ def public_bases(cfg: Any, store: Any) -> dict[str, str]:
 
 
 def _status(http: httpx.Client, method: str, url: str, **kw) -> tuple[int | None, str]:
-    """(HTTP status, error code from an OpenAI/LLOP JSON body or ""). None = no answer."""
+    """(HTTP status, error code from an OpenAI/llmop JSON body or ""). None = no answer."""
     try:
         resp = http.request(method, url, **kw)
     except httpx.HTTPError as exc:

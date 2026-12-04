@@ -32,7 +32,7 @@
    Ollama／LM Studio／cloudflared；加密模式真串流、worker 改用統一轉接層、設定併入 config.yaml、
    無縫換鑰、前向保密、區網入口、唯讀儀表板分享連結、image_url SSRF 防護、Docker 與 CI 的 v0.2 更新，
    都延後到 v0.3；TODO T1（LM Studio 的 Context size exceeded）只做了一半；出字速度（30 token/秒）是猜的。
-5. GitHub（ChouYangEn0401/LocalLLMOutsiderProvider）現況：dev 與 claude/youthful-galileo-u66ybv 兩條
+5. GitHub（ChouYangEn/LocalLLMOutsiderProvider）現況：dev 與 claude/youthful-galileo-u66ybv 兩條
    分支是 v0.2.0（以我最新給的 bundle 為準，不會早於 829d403）；claude/lm-studio-e2e-encryption-ug09c3 是 B 版
    原樣；沒有 main；預設分支還指向 B 版那條。想建 main 的推送被雲端 session 的權限擋下，所以尚未做。
 6. 決策：決策表在 docs/plan/MERGE_PLAN.md 第 10 節。標「擁有者已決定」的 13 項不要改；「AI預設」的 11 項

@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
-authors = [{ name = "ChouYangEn0401" }]
+authors = [{ name = "ChouYangEn" }]
 # 基本相依只有 httpx。伺服器（llmop serve）裝 [server]，別的程式只想用 SDK 裝 [sdk]。
 dependencies = [
     "httpx>=0.27",
@@ -40,7 +40,7 @@ dev = ["localllm-outsider-provider[server,secure]", "pytest>=8", "respx>=0.21", 
 llmop = "llmop.__main__:main"
 
 [project.urls]
-Homepage = "https://github.com/ChouYangEn0401/LocalLLMOutsiderProvider"
+Homepage = "https://github.com/ChouYangEn/LocalLLMOutsiderProvider"
 
 [tool.setuptools.dynamic]
 version = { attr = "llmop.__version__" }

@@ -169,3 +169,35 @@ def test_root_readme_portable_zip_name_is_not_stale():
     assert names, "README 沒寫免安裝版的檔名"
     stale = [n for n in names if n not in ("<版本>", __version__)]
     assert not stale, stale
+
+
+INSTALL_DOCS = [ROOT_README, ROOT / "docs" / "SDK.md", ROOT / "docs" / "TUTORIAL.md",
+                ROOT / "docs" / "GETTING_STARTED_PLAIN.md"]
+
+
+def test_install_links_point_to_current_version():
+    """文件裡的 release 安裝連結（wheel、tag 頁）與免安裝版檔名都指向現在的版本，不留上一版。"""
+    from llmop import __version__
+
+    seen = 0
+    for path in INSTALL_DOCS:
+        text = path.read_text(encoding="utf-8")
+        for tag, wheel in re.findall(r"releases/download/v([^/\s]+)/localllm_outsider_provider-([^-\s]+)-py3-none-any\.whl",
+                                     text):
+            seen += 1
+            assert tag == wheel == __version__, (path.name, tag, wheel)
+        for tag in re.findall(r"releases/tag/v([^>\s)]+)", text):
+            seen += 1
+            assert tag == __version__, (path.name, tag)
+        for name in re.findall(r"llmop-([0-9][^\s`/]*)-windows-x64-portable(?:\.zip)?", text):
+            seen += 1
+            assert name == __version__, (path.name, name)
+    assert seen, "文件裡找不到任何安裝連結"
+
+
+def test_changelog_has_a_section_for_current_version():
+    from llmop import __version__
+
+    text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert re.search(rf"^## {re.escape(__version__)}\b", text, re.M), f"CHANGELOG 沒有 {__version__} 的段落"
+    assert text.index("## Unreleased") < text.index(f"## {__version__}")
