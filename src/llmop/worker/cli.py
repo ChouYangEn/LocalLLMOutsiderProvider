@@ -66,10 +66,11 @@ def _require_keys(path: Path) -> KeyStore:
 
 def _own_backend(args: argparse.Namespace) -> list[dict] | None:
     """--backend-type / --backend-url → the decryptor's backends list (None = not given)."""
-    if not (args.backend_type or args.backend_url):
+    btype, url = getattr(args, "backend_type", None), getattr(args, "backend_url", None)
+    if not (btype or url):
         return None
-    btype = (args.backend_type or "ollama").lower()
-    url = (args.backend_url or f"http://127.0.0.1:{DEFAULT_PORTS[btype]}").rstrip("/")
+    btype = (btype or "ollama").lower()
+    url = (url or f"http://127.0.0.1:{DEFAULT_PORTS[btype]}").rstrip("/")
     if url.endswith("/v1"):
         url = url[:-3]
     return [{"kind": BACKEND_TYPES[btype], "base_url": check_backend_url(url)}]
@@ -92,16 +93,18 @@ def cmd_init(args: argparse.Namespace, home: Path) -> int:
     print(f"已建立金鑰檔 {keys_path}（權限 0600）。" if created else f"金鑰檔 {keys_path} 已存在，沒有變更。")
     _print_key(store.current_key(), "目前的金鑰（key_id 就是指紋；用戶端用它釘選這台解密端）：")
     own = _own_backend(args)
-    gateway_url = check_gateway_url(args.gateway_url) if args.gateway_url else None
-    config_yaml = find_config_yaml(args.config)
+    given_url = getattr(args, "gateway_url", None)
+    follow_gateway = bool(getattr(args, "follow_gateway", False))
+    gateway_url = check_gateway_url(given_url) if given_url else None
+    config_yaml = find_config_yaml(getattr(args, "config", None))
     if config_path.exists():
         changed = []
-        if own is not None or args.follow_gateway or gateway_url:
+        if own is not None or follow_gateway or gateway_url:
             raw = read_raw(config_path)
             if own is not None:
                 raw["backends"] = own
                 changed.append(f"backends（{own[0]['kind']} {own[0]['base_url']}）")
-            elif args.follow_gateway:
+            elif follow_gateway:
                 raw["backends"] = FOLLOW_GATEWAY
                 changed.append("backends（" + (_follow_note(config_yaml) if config_yaml else "沿用閘道的後端") + "）")
             if gateway_url:
@@ -117,7 +120,7 @@ def cmd_init(args: argparse.Namespace, home: Path) -> int:
         return 0
     if own is not None:
         backends, note = own, f"後端：{own[0]['kind']} {own[0]['base_url']}"
-    elif config_yaml is not None or args.follow_gateway:
+    elif config_yaml is not None or follow_gateway:
         backends, note = FOLLOW_GATEWAY, _follow_note(config_yaml) if config_yaml else "沿用閘道的後端"
     else:
         backends, note = None, ("後端用預設的本機 Ollama（http://127.0.0.1:11434）；用 LM Studio 等其他軟體請加 "
@@ -186,11 +189,11 @@ def cmd_run(args: argparse.Namespace, home: Path) -> int:
     raw = read_raw(config_path)
     follow = None
     if raw.get("backends") == FOLLOW_GATEWAY:
-        follow = follow_from_file(find_config_yaml(args.config))
+        follow = follow_from_file(find_config_yaml(getattr(args, "config", None)))
     config = load_config(config_path, follow)
     store = _require_keys(keys_path)
     _print_key(store.current_key(), "目前的金鑰（用戶端應釘選這個指紋）：")
-    reg_token = args.reg_token
+    reg_token = getattr(args, "reg_token", None)
     if load_state(state_path) is None:
         if not reg_token:
             print(f"這台{ZH}尚未註冊：第一次執行請加上 --reg-token（向閘道管理員索取：管理頁「設定 › 解密端」→ 新增）。"

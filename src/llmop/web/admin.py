@@ -366,6 +366,14 @@ def build_admin_router(state: AppState) -> APIRouter:
             tunnel["v1_url"] = tunnel["e2e_url"] = None
         if link is not None:
             tunnel["rotation"] = link.rotation_info()
+        tunnel["link"] = None
+        if tunnel["base_url"] and tunnel.get("status") == "ready":
+            from ..apilink import track_link
+
+            try:
+                tunnel["link"] = track_link(state.store, tunnel["base_url"])
+            except Exception:
+                log.debug("link tracking failed", exc_info=True)
         return {
             "local": {"admin_url": local + "/", "base_url": local, "v1_url": local + "/v1",
                       "keyless": bool(cfg.server.local_keyless),
@@ -377,6 +385,27 @@ def build_admin_router(state: AppState) -> APIRouter:
                        "requires_api_key": True},
             "tunnel": tunnel,
         }
+
+    def restart_needed() -> list[dict]:
+        """Settings that only take effect at start and differ from what runs now."""
+        boot = getattr(state, "boot", None) or {}
+        cfg = state.config
+        out = []
+        ls = boot.get("listeners") or {}
+        for name in ("local", "public"):
+            now_port = getattr(cfg.listeners, name)
+            if ls.get(name) is not None and ls[name] != now_port:
+                out.append({"setting": f"listeners.{name}", "running": ls[name],
+                            "configured": now_port})
+        if boot.get("data_dir") and boot["data_dir"] != str(cfg.data_path):
+            out.append({"setting": "server.data_dir", "running": boot["data_dir"],
+                        "configured": str(cfg.data_path)})
+        return out
+
+    def decryptor_json() -> dict:
+        from .. import decryptor
+
+        return decryptor.summary(state)
 
     # ------------------------------------------------------------ static admin page
     @router.get("/", include_in_schema=False)
@@ -496,9 +525,75 @@ def build_admin_router(state: AppState) -> APIRouter:
                 "slots": snap["slots"], "running": snap["running"], "waiting": snap["waiting"]},
             "encrypted_mode": {"available": state.secure_router is not None,
                                "workers_online": len(hub.workers) if hub is not None else 0},
+            "decryptor": decryptor_json(),
             "config": {"path": str(cfg.path) if cfg.path else None,
-                       "reload_error": state.holder.last_error, "warnings": list(cfg.warnings)},
+                       "reload_error": state.holder.last_error, "warnings": list(cfg.warnings),
+                       "restart_needed": restart_needed()},
         })
+
+    # ------------------------------------------------------------ decryptor (encrypted keys)
+    @router.get(PREFIX + "/decryptor")
+    async def get_decryptor(request: Request) -> Response:
+        require(request)
+        return JSONResponse({"decryptor": decryptor_json()})
+
+    @router.post(PREFIX + "/decryptor")
+    async def decryptor_action(request: Request) -> Response:
+        """One button of the admin page: ``enable`` / ``disable`` the built-in decryptor
+        (config.yaml ``roles``; ``enable`` also creates its keys and a config.json that
+        follows config.yaml), ``follow_gateway`` (its backends = config.yaml's) or
+        ``restart``. The node picks the change up at once (no restart of llmop)."""
+        require(request)
+        data = await read_json(request)
+        _check_unknown(data, {"action"})
+        action = data.get("action")
+        if action not in ("enable", "disable", "follow_gateway", "restart"):
+            raise bad("'action' must be enable, disable, follow_gateway or restart.", "action")
+        from .. import decryptor, paths, terms
+
+        ctl = getattr(state, "decryptor", None)
+        cfg = state.config
+        if action in ("enable", "follow_gateway") and state.secure_router is None:
+            raise AdminError(409, "secure_missing", "The encrypted mode needs the secure extra: "
+                             + decryptor.SECURE_HINT)
+        home = await asyncio.to_thread(paths.home, terms.LEGACY_NAME)
+        cfg_file = home / "config.json"
+        if action == "restart":
+            if ctl is None:
+                raise AdminError(409, "no_node", "Restarting the built-in decryptor needs the "
+                                 "node (llmop serve).")
+            await ctl.restart()
+        elif action == "follow_gateway":
+            await asyncio.to_thread(decryptor.set_follow_gateway, cfg_file)
+            if ctl is not None:
+                await ctl.restart()
+        else:
+            if action == "enable":
+                from ..worker.config import FOLLOW_GATEWAY, default_config
+                from ..worker.keystore import init_keys
+
+                def setup() -> None:
+                    init_keys(home / "keys.json")
+                    if not cfg_file.exists():
+                        paths.write_json(cfg_file, default_config(FOLLOW_GATEWAY), secret=True)
+
+                await asyncio.to_thread(setup)
+            roles = [r for r in cfg.roles if r != terms.ROLE]
+            roles = [("decryptor" if r == terms.ROLE else r) for r in roles]
+            if action == "enable":
+                roles.append("decryptor")
+            if cfg.path is None:
+                raise AdminError(409, "no_config_file", "This server has no config file to save to.")
+            from .. import configedit
+
+            try:
+                new = await asyncio.to_thread(configedit.save_values, cfg.path, {("roles",): roles})
+            except ConfigError as exc:
+                raise bad(str(exc), code="invalid_config") from None
+            state.holder.set(new)
+            if ctl is not None:
+                ctl.sync(force=True)
+        return JSONResponse({"decryptor": decryptor_json()})
 
     # ------------------------------------------------------------ tunnel
     @router.post(PREFIX + "/tunnel")
@@ -536,6 +631,21 @@ def build_admin_router(state: AppState) -> APIRouter:
         return JSONResponse({"rotated": True, "host_changed": result["change_host"],
                              "old_link_valid_until": result["grace_until"],
                              "tunnel": connection()["tunnel"]})
+
+    @router.post(PREFIX + "/tunnel/link-copied")
+    async def link_copied(request: Request) -> Response:
+        """The admin copied the public API link (to send it to the users): from now on
+        the page warns when the link changes (new quick-tunnel host, rotation)."""
+        require(request)
+        await read_json(request)
+        tunnel = connection()["tunnel"]
+        if not tunnel.get("base_url") or tunnel.get("status") != "ready":
+            raise AdminError(409, "no_public_link", "The tunnel is not running; there is no "
+                             "public link to copy.")
+        from ..apilink import mark_link_copied
+
+        mark_link_copied(state.store, tunnel["base_url"])
+        return JSONResponse({"tunnel": connection()["tunnel"]})
 
     @router.put(PREFIX + "/tunnel/rotation")
     async def set_rotation(request: Request) -> Response:
@@ -715,6 +825,7 @@ def build_admin_router(state: AppState) -> APIRouter:
             "listeners": {"local": cfg.listeners.local, "public": cfg.listeners.public},
             "backend_types": list(BACKEND_TYPES),
             "config_path": str(cfg.path) if cfg.path else None,
+            "decryptor_config_path": _decryptor_config_path(),
         }
 
     @router.get(PREFIX + "/settings")
@@ -896,6 +1007,15 @@ def build_admin_router(state: AppState) -> APIRouter:
         raise AdminError(404, "not_found", f"Unknown admin endpoint: {PREFIX}/{path}")
 
     return router
+
+
+def _decryptor_config_path() -> str | None:
+    try:
+        from .. import paths, terms
+
+        return str(paths.home(terms.LEGACY_NAME) / "config.json")
+    except OSError:
+        return None
 
 
 def _query_num(request: Request, name: str, default: float, low: float, high: float) -> float:
