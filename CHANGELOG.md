@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.4.0a4（預發布）
+
+- **GitHub 帳號改名**：文件的安裝連結、`pyproject.toml` 的 Homepage 與 authors、LICENSE 的署名改用新帳號名 `ChouYangEn`
+  （舊帳號名只靠 GitHub 轉址，被別人註冊就會失效）。新增 `tests/test_github_owner.py`，追蹤中的檔案不准再把舊帳號名當 repo owner。
+- 文件裡的專案名稱統一寫 `llmop`（以前有幾處寫 LLOP）；API key 前綴 `sk-llop-` 等識別碼不變。
+- 文件的安裝連結、免安裝版檔名與版本示意改成 0.4.0a4。
+
 - **worker 改名為「解密端（decryptor）」**（使用者看得到的一切：CLI、啟動畫面、管理頁、錯誤訊息、文件）。名稱集中在
   `src/llmop/terms.py`。相容：`llmop worker …` 仍可用（多印一行已改名）、`roles` 的 `worker` 與 `decryptor` 都收、
   `serve --worker` 仍可用（新名 `--decryptor`）、協定與 `/worker/ws`、資料夾 `$LLMOP_HOME/worker/`、admin API 的 `/workers` 不變。

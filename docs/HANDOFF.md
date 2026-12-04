@@ -1,6 +1,6 @@
 # 交接文件 — LocalLLMOutsiderProvider
 
-## 目前狀態（v0.4.0a3，分支 `master-init`）
+## 目前狀態（v0.4.0a4，分支 `master-init`）
 
 **是什麼**：單一管理員的閘道，把本機 LLM（Ollama／LM Studio／vLLM／llama.cpp／任何 OpenAI 相容伺服器）用 API key＋每把 key 的上限
 分享出去。沒有使用者帳號。一個 `llmop serve` 開兩個入口：
@@ -24,12 +24,12 @@ tunnel: {enabled: false, mode: quick}
 ```
 
 **別人怎麼連**：base URL＝通道網址（管理頁「連線」或 `llmop tunnel show-api`）＋`/v1`，api_key＝管理頁建立的 `sk-llop-...`。
-任何 OpenAI SDK／工具都能用；Python 程式可用 `llmop.sdk`（[SDK.md](SDK.md)，介面凍結、0.4.0a3 沒改）。
+任何 OpenAI SDK／工具都能用；Python 程式可用 `llmop.sdk`（[SDK.md](SDK.md)，介面凍結；0.4.0a4 公開介面沒改，只改了訊息與名稱，見 SDK.md「0.4.0a4 的說明」）。
 `GET /v1/me` 看剩餘量與冷卻；`GET /v1/models` 只列這把 key 能用的模型。
 
 **模型模式**（業主尚未決定要不要保留強制單一模型，兩種都支援，由 `model` 切換）：見 [ADMIN_API.md](ADMIN_API.md)「Model allowlist」。
 
-**解密端（decryptor，原名 worker；Unreleased）**：加密 key 靠它解密。名稱集中在 `src/llmop/terms.py`（管理頁 `core.js` 的 `TERMS`，
+**解密端（decryptor，原名 worker；0.4.0a4 起）**：加密 key 靠它解密。名稱集中在 `src/llmop/terms.py`（管理頁 `core.js` 的 `TERMS`，
 有測試對齊）；`llmop worker …`、`roles: [worker]`、`/worker/ws`、`$LLMOP_HOME/worker/`、admin API `/workers` 都保留相容。
 同一台電腦時內建在 `llmop serve`（`src/llmop/decryptor.py` 的 `DecryptorControl`：`config.yaml`、它的 `config.json`、金鑰改了就自動重啟它），
 `llmop init` 預設開好；它的 `config.json` 可寫 `"backends": "gateway"`＝沿用 `config.yaml` 的後端。問題（0 個模型、後端不同、
@@ -41,7 +41,14 @@ tunnel: {enabled: false, mode: quick}
 Docker：CI 的 `docker` job 會驗證 compose 檔、建映像並做冒煙測試（`--version`、預設密碼時 `serve` 拒絕啟動），但沒有在容器裡真的跑過服務；建映像時要從 GitHub 下載 cloudflared，偶爾因對方 502 失敗，重跑即可。
 
 **發布**：版本號在 `src/llmop/__init__.py`；文件裡的安裝連結指向同一版。發布＝從 `master-init` 推 tag `v<版本>`（例如
-`v0.4.0a3`），CI 會建 wheel／免安裝版並發成預發布。0.4.0a1、0.4.0a2、0.4.0a3 都已於 2026-12-04 發成預發布（tag 各自指在發版那個 commit）。`master-init` 上之後的改動記在 CHANGELOG 的「Unreleased」，下一版再發。0.4.0a3 之後 CI 的 docker job 會重試下載 cloudflared。
+`v0.4.0a4`），CI 會建 wheel／免安裝版並發成預發布。0.4.0a1、0.4.0a2、0.4.0a3 都已於 2026-12-04 發成預發布（tag 各自指在發版那個 commit）。
+**0.4.0a4 已在 repo 裡準備好**（版本號、文件的安裝連結與檔名、CHANGELOG 的 `0.4.0a4（預發布）` 段）：tag `v0.4.0a4` 要指在含
+`__version__ = "0.4.0a4"` 的那個 commit，推上去、CI 發成預發布之後才算發布；在那之前文件裡 0.4.0a4 的下載連結打不開。
+之後的改動記在 CHANGELOG 的「Unreleased」，下一版再發。CI 的 docker job 從 0.4.0a3 起會重試下載 cloudflared。
+ntu_easy_llm 的 `[llop]` extra 目前釘 0.4.0a3；0.4.0a4 發布後要它那邊另外改釘版網址。
+
+**GitHub 帳號**：已改名為 `ChouYangEn`，舊帳號名只靠 GitHub 轉址，被別人註冊就會失效。文件、`pyproject.toml`、CI 一律寫新帳號名，
+`tests/test_github_owner.py` 會擋追蹤中的檔案再出現舊帳號名當 repo owner（git 作者的 noreply 信箱除外）。
 
 ### 已知缺口（v0.4，尚未實作）
 
