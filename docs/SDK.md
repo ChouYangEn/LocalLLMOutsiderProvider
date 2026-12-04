@@ -112,7 +112,8 @@ with Client.from_profile("home") as client:
 
 **`bad_signature`（`trust`）最常見的原因不是攻擊，是簽章公鑰綁錯**：訊息 `簽章公鑰與標頭的 sig_key_id 不符`＝服務提供者在這把 key 上綁的公鑰，
 不是這個設定檔現在的簽章金鑰（`forget` 後重新 `prepare` 過、貼了舊的、換了電腦）；`這把 API 金鑰還沒有登記簽章公鑰`＝根本沒綁。
-`models()` 不檢查簽章，所以會照常成功，只有 `chat()` 失敗；`self_check()` 也抓不到。修法：`prepare_key(profile)`（不會換掉現有的）
+`models()` 不檢查簽章，所以會照常成功，只有 `chat()` 失敗；程式裡的 `self_check()` 是唯讀的，也抓不到，
+命令列的 `llmop client self-check` 會（多送一筆 1 token 的簽章請求，見第 6 節）。修法：`prepare_key(profile)`（不會換掉現有的）
 取得 `public_key`，請服務提供者換綁（管理頁那把 key 的「使用者的簽章公鑰」，或 `PATCH /admin/api/keys/{id}` 的 `sig_public_key`），
 並核對管理頁的「簽章金鑰 ID」等於你的 `sig_key_id`。設定檔不用動。步驟見 [GETTING_STARTED_PLAIN.md 6.7](GETTING_STARTED_PLAIN.md#67-加密送出去回-bad_signature簽章公鑰對不上)。
 
@@ -166,15 +167,26 @@ llmop client set-link --profile home https://api.example.test/<新的秘密路�
 | `llmop client unpin X` | `client.unpin_worker(X)` | 取消釘選 |
 | — | `client.pending_worker_keys()` | 伺服器公布了、但還沒釘選的指紋（只提醒，**絕不自動信任**） |
 | `llmop client forget [--yes]` | `client.forget()` | 刪掉本機設定檔與簽章私鑰（不撤銷伺服器上的 key） |
-| `llmop client self-check [--fix]` | `client.self_check(fix=False)` | 見下 |
+| `llmop client self-check [--fix] [--no-send]` | `client.self_check(fix=False)`（唯讀，等同 `--no-send`） | 見下 |
 
 撤銷 key、換簽章公鑰由管理員在管理頁做（v0.4 沒有帳號，`client.revoke()`／`client.rotate_signing_key()` 會回
 `SdkError`）。要換簽章金鑰：`forget` 後重新 `prepare`，把新公鑰交給管理員（`PATCH /admin/api/keys/{id}` 的 `sig_public_key`）。
 只是想知道「現在是哪一把」不用 `forget`：再跑一次 `prepare` 只會印出現有的那一把。
 
-`self-check` 不送任何對話內容，檢查：檔案權限只有本人、設定檔完整、API 連結連得到、key 有效、
-（必須加密的 key）明文被拒、（加密）用一把沒登記過的簽章金鑰送的請求被拒、有沒有還沒釘選的新解密端金鑰。
-**它不會用你真正的簽章金鑰送請求**，所以服務提供者綁錯公鑰（`bad_signature`）時它仍然全部 `PASS`；要確認就真的 `chat()` 一次。
+`self-check` 檢查：檔案權限只有本人、設定檔完整、API 連結連得到、key 有效、
+（必須加密的 key）明文被拒、（加密）用一把沒登記過的簽章金鑰送的請求被拒、有沒有還沒釘選的新解密端金鑰。這些都不送對話內容。
+
+**加密設定檔**，命令列的 `llmop client self-check` 最後再多一項「簽章請求」：先印 `這一步會送出一個 1 token 的請求…`，
+再用這台電腦**真的**簽章金鑰、走跟 `chat()` 同一條路送一筆 `max_tokens=1` 的請求（內容只有 `ping`，花極少額度）。結果：
+
+| 最後一行 | 意思 |
+|---|---|
+| `PASS  簽章請求（用這台電腦的簽章金鑰送 1 token）　閘道與解密端都接受了這台電腦的簽章` | 簽章公鑰綁對了。後面多「（模型沒回字…不是錯誤）」也是通過：會先思考的模型 1 個 token 來不及回字（空白、`finish_reason=length`） |
+| `FAIL  簽章請求…　這把 key 在管理頁綁的簽章公鑰，跟這台電腦的簽章金鑰不同（或還沒綁）。請管理員在「API Keys」頁→這把 key→「使用者的簽章公鑰」換成 llmop client prepare --profile <名稱> 印出的 public_key。這台電腦目前的 sig_key_id：<22 個字元>（…）` | `bad_signature`：照第 4 節換綁 |
+| `FAIL  簽章請求…　<kind_hint>: <code>（說明）` | 別的錯（例如 `quota: quota_exceeded`、`auth: unauthorized`、`rate: …`、`offline: model_unavailable`＝沒有已釘選的解密端在線）；簽章**沒測到**，修好再跑 |
+
+`--no-send` 不送這一筆（只做唯讀檢查、不花額度，但抓不到綁錯公鑰）；明文設定檔一律不送。有任何 `FAIL` 以代碼 1 結束。
+程式裡的 `client.self_check()` 維持唯讀（公開介面不變），要在程式裡確認簽章就真的 `chat()` 一次。
 
 ## 7. 私鑰檔的權限
 

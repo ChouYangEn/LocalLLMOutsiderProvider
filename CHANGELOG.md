@@ -7,6 +7,16 @@
   五串字長相對照、連結換了用戶端要改的地方一覽、第 11 節（一台電腦同時當閘道／解密端／用戶端的測試順序）、第 12 節（思考型模型：`max_tokens`
   建議 8192 以上、空白回覆、明文 100 秒限制）；錯誤表補 `/v1/me` 對加密 key 的回應、`key_expired`。TUTORIAL、README、SDK、CLI 跟著補，
   SDK.md 第 6 節被段落切斷的表格修好。程式沒有改。
+- **`llmop client self-check` 抓得到「簽章公鑰綁錯」**：加密設定檔最後多一項「簽章請求」，用這台電腦真的簽章金鑰、走跟 `chat()`
+  同一條路送一筆 `max_tokens=1` 的請求（花極少額度；先印「這一步會送出一個 1 token 的請求」）。`bad_signature` 時直接說要請管理員在
+  「API Keys」換綁 `llmop client prepare --profile <名稱>` 印的 `public_key`，並印出本機目前的 `sig_key_id`；額度、過期、連不上等其他錯誤照
+  `kind_hint: code` 分類；模型回空白（`finish_reason=length`）也算通過。新增 `--no-send`＝只做唯讀檢查。明文設定檔不送。以前
+  `/e2e/v1/models` 不驗簽章、self-check 又只用隨機金鑰測「沒簽章會被拒」，綁錯時全部 PASS，只有真的 `chat()` 才失敗。
+  SDK 的公開介面不變：`Client.self_check(fix=False)` 仍是唯讀。
+- **再跑一次 `add` 碰到已經 `ready` 的設定檔**（例如 `add --test` 在簽章那步失敗）：`profile_exists` 的訊息改成先說「已經存在，而且可用」，
+  `bad_signature` 要請管理員換綁（`prepare` 不會換掉金鑰）、要另建就換名稱，真的要重來才 `llmop client forget --yes --profile <名稱>`，
+  並明說它會刪簽章私鑰、交出去的公鑰作廢。以前這時也建議 `forget`。`incomplete` 的訊息（建議 `pin`）不變。
+- 管理頁「使用者的簽章公鑰」貼了 22 個字元時，提示改成「解密端指紋或簽章金鑰 ID」（`sig_key_id` 也是 22 個字元，以前只說指紋）。
 
 ## 0.4.0a4（預發布）
 
