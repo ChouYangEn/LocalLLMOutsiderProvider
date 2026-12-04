@@ -1,15 +1,23 @@
 # 先看這份：用人話把 llmop 接起來
 
 這份寫給**不是工程師、只想把東西接起來的人**。先看懂「誰是誰、哪串字是什麼」，再照清單做。
-以 **0.4.0a4**（預發布版）為準（解密端改名、同機內建、管理頁一鍵設定）。
+以 **0.4.0a4**（預發布版）為準（解密端改名、同機內建、管理頁一鍵設定）。0.4.0a3 以前的畫面不一樣，先看[第 0 節](#0-先確認版本舊版畫面跟這份對不上時看這裡)。
 
 - 想要每一步都有畫面說明的完整版：[TUTORIAL.md](TUTORIAL.md)。
 - 每個指令的全部選項：[CLI.md](CLI.md)。寫程式用：[SDK.md](SDK.md)。
 
 本文的網址、key、指紋**全是假的**：`<API_LINK>` 代表 `https://api.example.test/<secret-path>`，
-`<API_KEY>` 代表 `sk-llop-EXAMPLE…`，`<FINGERPRINT>` 代表 22 個字元的指紋。照做時換成你自己拿到的。
+`<API_KEY>` 代表 `sk-llop-EXAMPLE…`，`<FINGERPRINT>` 代表 22 個字元的指紋，`<SIG_PUBLIC_KEY>` 代表 43 個字元的簽章公鑰。
+照做時換成你自己拿到的。
+
+> **照著做卡住了？先看這三個（真機實測最常卡的地方）：**
+>
+> 1. **畫面跟文件對不上、找不到「解密端」卡** → 你可能是舊版，看[第 0 節](#0-先確認版本舊版畫面跟這份對不上時看這裡)先更新。
+> 2. **回答一片空白、或明文約 100 秒被切斷** → 會先思考的模型，`max_tokens` 要給 8192 以上，看[第 12 節](#12-會先思考的模型thinkingreasoning)。
+> 3. **加密 `models()` 會通、`chat()` 卻回 `bad_signature`** → 管理頁那把 key 綁的簽章公鑰不是你現在這一把，看 [6.7](#67-加密送出去回-bad_signature簽章公鑰對不上)。
 
 目錄：
+[0 先確認版本](#0-先確認版本舊版畫面跟這份對不上時看這裡) ·
 [1 角色](#1-一張圖看懂角色) ·
 [2 名詞](#2-名詞對照表哪一串字是什麼) ·
 [3 明文或加密](#3-明文還是加密怎麼選) ·
@@ -19,9 +27,103 @@
 [7 清單](#7-逐步清單照著打勾) ·
 [8 錯誤對照](#8-常見錯誤對照表) ·
 [9 已知行為](#9-已知行為2026-12-實測版本-040a3) ·
-[10 安全](#10-安全小提醒)
+[10 安全](#10-安全小提醒) ·
+[11 一台電腦自己測](#11-一台電腦同時當閘道解密端用戶端照這個順序測) ·
+[12 思考型模型](#12-會先思考的模型thinkingreasoning)
 
 ---
+
+## 0. 先確認版本：舊版畫面跟這份對不上時看這裡
+
+這份照 **0.4.0a4** 寫。**0.4.0a3 以前的管理頁長得不一樣**，照這份找按鈕會找不到（真機實測就卡在這裡）。先確認版本。
+
+### 0.1 怎麼看自己的版本
+
+| 在哪裡看 | 怎麼看 | 0.4.0a4 會看到 |
+|---|---|---|
+| 指令 | `llmop --version`（免安裝版打在 `Command-Prompt.bat` 開的視窗；Python 版打在啟用了虛擬環境的終端機） | `llmop 0.4.0a4` |
+| 管理頁（登入後） | 左邊選單最下面、狀態燈下方的那一行小字 | `llmop 0.4.0a4` |
+| 管理頁登入畫面 | 「登入」按鈕下面那行說明的最後面 | `…不會經由通道對外。 llmop 0.4.0a4` |
+| 啟動視窗 | `llmop serve`（`Start.bat`）框框的第一行 | `llmop 0.4.0a4 - Local LLM Outsider Provider` |
+
+看到 `0.4.0a3`、`0.4.0a2`、`0.3…` 之類的，就是舊版：先照 [0.3](#03-舊版先更新) 更新，再照這份做。
+
+### 0.2 舊版和 0.4.0a4 的畫面對照
+
+| 你在找 | 0.4.0a3 以前（舊版） | 0.4.0a4 起（這份文件寫的） |
+|---|---|---|
+| 「連線」頁有哪些卡片 | 公開通道、本機 API、LLM 後端、**佇列與加密** | 公開通道、本機 API、**解密端**、LLM 後端、佇列、設定檔 |
+| 加密（解密端）的狀態在哪 | 「佇列與加密」卡裡的「上線的 worker N 台」；卡片底下兩個連結「調整佇列 →」「管理 worker →」 | 標題叫「**解密端**」的卡片。右上角依序是狀態徽章（「內建的沒開」「上線」「上線但 0 個模型」「連線中…」「沒有啟動」）、「關閉／開啟」字樣、開關（開關名稱「內建的解密端」） |
+| 同一台電腦怎麼開加密 | `config.yaml` 的 `roles` 改成 `[gateway, worker]`、執行 `llmop worker init`、重開 `llmop serve`；或另外開一個 `llmop worker run`（免安裝版 `Start-Worker.bat`）。兩種都讀解密端**自己的** `config.json`，預設後端是 **Ollama**（見 [5.8](#58-舊版040a3-以前上線的-worker-1-台但加密列不出模型)） | 打開「解密端」卡的開關就好。**不用另開程式、不用註冊碼**，後端沿用 `config.yaml` |
+| 解密端指紋 | `llmop worker show-key` 的 `key_id`；或「設定 › Workers」表格的「指紋」欄 | 「解密端」卡的「指紋（給用戶端）」，旁邊有複製鈕 |
+| 解密端公布了幾個模型 | 「設定 › Workers」表格的「模型」欄；worker 的紀錄 `已連上閘道：…，N 個模型`。**0 個時不會警告** | 「解密端」卡的「公布的模型」。0 個時紅字「0 個（加密請求會失敗）」，頁面最上面也有紅字，必要時有「改成沿用閘道的後端」按鈕 |
+| 別台電腦的解密端（註冊碼） | 「設定 › Workers」→「新增 worker」 | 「設定 › 解密端」→「新增別台電腦的解密端」（「解密端」卡底下也有「別台電腦的解密端（註冊碼）→」） |
+| 「公開通道」卡上的網址 | 「公開 API 位址（OpenAI 相容）」與「端對端加密位址（E2E）」兩格，各有複製鈕 | 「API 連結（交給用戶端；OpenAI 相容的 Base URL）」一格＋複製鈕；加密位址收在「加密入口（llmop client 會自己接，通常不用複製）」裡面 |
+| 網址換了的提醒 | 沒有 | 按過複製之後網址一換，頁面最上面紅字「對外網址換了，之前給出去的已經失效」 |
+| 改了設定要不要重開 | 解密端的 `config.json` 改了要重開讀它的程式 | 存檔就自動重新載入（[5.7](#57-設定去哪裡改改完要不要重開)） |
+
+### 0.3 舊版：先更新
+
+**先關掉**正在跑的 `llmop serve` 視窗（`Start.bat`），以及另外開的 `llmop worker run`（`Start-Worker.bat`）視窗。然後照你當初的安裝方式做一種：
+
+**免安裝版（zip）**：
+
+1. 到 <https://github.com/ChouYangEn/LocalLLMOutsiderProvider/releases/tag/v0.4.0a4> 下載 `llmop-0.4.0a4-windows-x64-portable.zip`，
+   「解壓縮全部」到一個**新的資料夾**（不要蓋掉舊的）。
+2. 把**舊**資料夾裡的 `config.yaml` 和**整個** `data` 資料夾，複製到新資料夾裡同一層（看得到 `Start.bat` 的那一層）。
+   `data\llmop_home` 裡有解密端與用戶端的私鑰：複製過去，**指紋、簽章金鑰都不會變**，用戶端什麼都不用改。
+3. 在新資料夾雙擊 `Command-Prompt.bat`，打 `llmop --version`，看到 `llmop 0.4.0a4`。
+4. 雙擊新資料夾的 `Start.bat`。
+5. 新版確定能用之後再刪舊資料夾（裡面有私鑰，不要留著一份沒人管的副本）。
+
+**Python 版（用 `pip install` 裝 wheel 的）**：打開 PowerShell，一次一行（資料夾換成你當初建的）：
+
+```powershell
+cd $HOME\llmop-server
+```
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+```
+
+```powershell
+python -m pip install --upgrade "localllm-outsider-provider[server,secure] @ https://github.com/ChouYangEn/LocalLLMOutsiderProvider/releases/download/v0.4.0a4/localllm_outsider_provider-0.4.0a4-py3-none-any.whl"
+```
+
+```powershell
+llmop --version
+```
+
+**git 版（`git clone` 之後 `pip install -e` 的）**：在 clone 下來的資料夾裡、啟用當初那個虛擬環境之後，一次一行：
+
+```powershell
+git switch master-init
+```
+
+```powershell
+git pull
+```
+
+```powershell
+python -m pip install -e ".[server,secure]"
+```
+
+```powershell
+llmop --version
+```
+
+（`git pull` 之後再裝一次，是為了把新版需要的套件補齊。）
+
+**三種都一樣：最後重開 `llmop serve`**（雙擊 `Start.bat`，或 `llmop serve --open`）。舊視窗沒關、或沒重開，跑的還是舊版的程式。
+
+**更新之後：**
+
+- 舊安裝的 `config.yaml` 是 `roles: [gateway]`：打開「連線 → 解密端」卡的開關（[5.2](#52-最常見同一台電腦什麼都不用做)）。
+- 解密端的 `config.json` 還是當年 `llmop worker init` 寫的 Ollama 預設、沒改過：新版會自動改用 `config.yaml` 的後端，
+  啟動視窗會印一行 `… its config.json still has the old default (Ollama on 11434); following config.yaml's backend instead (…)`。不用動手。
+- 以前在同一台電腦另外開 `llmop worker run` 的：**建議**改用內建的（打開卡片開關），不要再另外開那個視窗，同一台電腦只留一個解密端，比較不會搞混。
+  內建的用同一份金鑰檔，所以指紋不變。
+- 要退回舊版時：舊版看不懂 `roles` 裡的 `decryptor` 和 `config.json` 的 `"backends": "gateway"`，要先改回 `worker` 與後端陣列（見 `CHANGELOG.md`）。
 
 ## 1. 一張圖看懂角色
 
@@ -97,6 +199,33 @@
 還有一個小陷阱：`llmop decryptor show-key` 也會印一行 43 個字元的 `public_key`。
 那是 **解密端的加密公鑰**，不是用戶端的簽章公鑰。管理頁建 key 時要貼的是**用戶端 `prepare` 印出來的那一串**。
 
+### 長相對照：五串字一眼分辨
+
+| 這串字 | 長度 | 開頭 | 在哪裡看到 | 用在哪裡 |
+|---|---|---|---|---|
+| **API key** | 比 43 長 | `sk-llop-` | 管理頁建 key 時跳出來（只顯示一次）；`llmop create-key` | 用戶端 `add`／`add-plain` 問 key 時貼上；OpenAI 相容工具的 API key 欄 |
+| **註冊碼** | 比 43 長 | `llmop_reg_` | 管理頁「設定 › 解密端」→「新增別台電腦的解密端」 | 別台電腦 `llmop decryptor run --reg-token …`。用戶端永遠用不到 |
+| **解密端指紋**（`key_id`） | **22** | 沒有固定開頭 | 「連線 → 解密端」卡的「指紋（給用戶端）」；`llmop decryptor show-key` 的 `key_id` | 用戶端 `llmop client add`／`pin` 的 `--fingerprint` |
+| **簽章公鑰**（`public_key`） | **43** | 沒有固定開頭 | 用戶端 `llmop client prepare` 印的 `public_key:` | 管理頁那把 key 的「使用者的簽章公鑰」欄 |
+| **`sig_key_id`**（簽章公鑰的簡稱） | **22** | 沒有固定開頭 | 用戶端 `prepare` 印的 `sig_key_id:`；管理頁「API Keys」點那把 key 的名稱展開，「基本資料」底下的「簽章金鑰 ID」 | **哪裡都不用貼**，只拿來**核對**：兩邊一樣＝管理頁綁的就是用戶端現在這一把（[6.7](#67-加密送出去回-bad_signature簽章公鑰對不上)） |
+
+**小心：指紋和 `sig_key_id` 都是 22 個字元**，光看長度分不出來，要看是從哪裡拿到的。
+
+**管理頁「使用者的簽章公鑰」貼錯時，會當場這樣說（不會送出）：**
+
+| 貼了什麼 | 畫面說 |
+|---|---|
+| 註冊碼（`llmop_reg_…`） | 這是註冊碼（給別台電腦的解密端報到用），不是簽章公鑰。請向用戶端要 llmop client prepare 印出的 public_key。 |
+| API key（`sk-llop-…`） | 這是 API key，不是簽章公鑰。請向用戶端要 llmop client prepare 印出的 public_key。 |
+| 22 個字元（指紋，**或 `sig_key_id`**） | 這看起來是解密端指紋（22 個字元），不是簽章公鑰（43 個字元）。 |
+| 長度不對、少貼一截、前後有空白或引號 | 簽章公鑰是 43 個英數字（含 - 與 _）。請確認整串都貼上了、前後沒有空白或引號。 |
+| 選了「必須加密」卻空著 | 「必須加密」要先貼上用戶端的簽章公鑰（他執行 llmop client prepare 得到的 43 個字元）。 |
+
+用指令 `llmop create-key … --sig-key` 貼錯，會看到 `'sig_public_key' must be a base64url Ed25519 public key (32 bytes)`。
+
+**畫面不會發現的錯**：貼的是一串格式正確、但**不是用戶端現在那一把**的公鑰（例如舊的、別台電腦的）。這種要等用戶端真的送出對話才會被拒（`bad_signature`），
+處理方法見 [6.7](#67-加密送出去回-bad_signature簽章公鑰對不上)。
+
 ---
 
 ## 3. 明文還是加密，怎麼選
@@ -121,8 +250,8 @@
 | 回答常常很長（長文、寫程式、會先思考的模型） | 加密（不會被 100 秒切斷） |
 
 **會先思考的模型（thinking／reasoning 模型）要注意：** 這類模型會先花掉很多 token「想」，想完才開始寫答案。
-回答上限（`max_tokens`）給太小，token 在思考階段就用光，你會拿到**一片空白**。至少給 `4096`。
-思考也讓回答變慢，明文更容易撞到 100 秒。
+回答上限（`max_tokens`）給太小，token 在思考階段就用光，你會拿到**一片空白**。建議給 `8192` 以上（SDK 預設 4096，常常不夠）。
+思考也讓回答變慢，明文更容易撞到 100 秒；這類模型建議走加密。細節見[第 12 節](#12-會先思考的模型thinkingreasoning)。
 
 ---
 
@@ -264,16 +393,21 @@ Keep it private: anyone with the link can try API keys against it.
 
 **出錯怎麼辦**：網址是 `http://127.0.0.1:8782/…` 開頭 → 通道還沒通，等一下再打一次。
 
-> **快速通道（quick tunnel）的網址每次重開都會變。** 重開 `llmop serve`、重開機、通道斷掉自動重連，都會換一個新的主機名稱
-> （`https://<隨機>.trycloudflare.com`）；後面那段**秘密路徑不會變**（除非你按「輪替」）。
-> 你在管理頁按過「複製」之後，網址一變，管理頁最上面就會紅字提醒「對外網址換了，之前給出去的已經失效」。換了之後：
+> **快速通道（quick tunnel）的網址每次啟動都會變。** 重開 `llmop serve`、重開機、關掉再打開通道開關，
+> 連 cloudflared 斷掉被**自動重啟**（「公開通道」卡的「自動重啟次數」會多 1）都算，都會換一個新的主機名稱
+> （`https://<隨機>.trycloudflare.com`）；後面那段**秘密路徑不會變**（除非你按「立即輪替…」或開了自動輪替）。
 >
-> 1. 管理頁「連線」再按一次**複製**（或 `llmop tunnel show-api`），把新連結私下給每一位用戶端。**key、指紋都不用換。**
-> 2. 用戶端執行 `llmop client set-link --profile <名稱> <新的 API 連結>`（見 [6.4](#64-連結換了set-link)）。
+> **新網址在哪看**：管理頁「連線」→「公開通道」卡。0.4.0a4 是「API 連結（交給用戶端；OpenAI 相容的 Base URL）」那一格，旁邊有複製鈕
+> （加密位址收在下面「加密入口」裡，用戶端通常不用）；舊版是「公開 API 位址（OpenAI 相容）」與「端對端加密位址（E2E）」兩格。
+> 0.4.0a4 起，你按過「複製」之後網址一變，管理頁最上面就會紅字提醒「對外網址換了，之前給出去的已經失效」（舊版沒有這個提醒）。換了之後：
+>
+> 1. 管理頁「連線」再按一次**複製**（或 `llmop tunnel show-api`），把新連結私下給每一位用戶端。**key、指紋、簽章公鑰都不用換。**
+> 2. 用戶端照 [6.4](#64-連結換了set-link) 的表把**每一個**用到舊連結的地方改掉（SDK 設定檔、`.env`、正在跑的程式）。
 > 3. 同一台電腦的解密端**不受影響**；放在**別台電腦**的解密端要改它的 `gateway_url`（見 [5.4](#54-模型在另一台電腦才需要註冊碼)）。
 >
-> 快速通道只適合試用。要長期用、網址固定，請用自己的網域設 Cloudflare 具名通道：管理頁「設定 › 服務與佇列 › 通道」模式選「固定網域」，
-> 填公開網址；通道 token 放在 `config.yaml` 的 `tunnel.token`（建議寫 `env:CLOUDFLARE_TUNNEL_TOKEN`，從環境變數讀）。
+> 快速通道只適合試用。要長期用、網址固定，請用自己的網域設 Cloudflare 具名通道（`config.yaml` 的 `tunnel.mode: named`）：
+> 管理頁「設定 › 服務與佇列 › 通道」模式選「固定網域」，填公開網址；通道 token 放在 `config.yaml` 的 `tunnel.token`
+> （建議寫 `env:CLOUDFLARE_TUNNEL_TOKEN`，從環境變數讀）。這樣重開、重連都不會換網址，用戶端就不用一直改。
 
 ### 4.7 建一把明文的 key
 
@@ -322,7 +456,8 @@ llmop create-key alice --encryption required --sig-key <用戶端的簽章公鑰
 
 - `'sig_public_key' must be a base64url Ed25519 public key (32 bytes)` → 貼錯東西了。
   最常見是貼成**註冊碼**（`llmop_reg_…`）或**指紋**（22 個字元）。要貼的是用戶端 `llmop client prepare` 印出的 `public_key`（43 個字元）。
-- 用戶端之後換了簽章金鑰（例如他執行過 `forget`）：在「API Keys」頁點那把 key → 編輯 → 把簽章公鑰換成他新的那一串。
+- 用戶端之後換了簽章金鑰（例如他執行過 `forget`），或用戶端送對話時回 `bad_signature`：在「API Keys」頁點那把 key 的名稱展開 →
+  「加密」那一區的「使用者的簽章公鑰」換成他**現在** `llmop client prepare` 印出的那一串 →「儲存變更」。完整步驟見 [6.7](#67-加密送出去回-bad_signature簽章公鑰對不上)。
 
 然後交給用戶端三樣東西：**API 連結 ＋ 這把 key ＋解密端指紋**。
 指紋請用**另一個管道**給（當面、電話、另一個通訊軟體），不要跟連結和 key 放在同一則訊息。
@@ -464,6 +599,8 @@ WARNING: decryptor 'this computer' is online but announces 0 models: encrypted r
 
 最後的模型數**不能是 0**；是 0 會接著印一行 WARNING 說明怎麼修（同 5.3）。
 
+（0.4.0a4 的管理頁「設定 › 解密端」表格也有「模型」欄，可以對照。）
+
 **之後每次啟動都不用再帶註冊碼**：`llmop decryptor run`（帶了也沒關係，它會說 `已經註冊過（state.json 存在），忽略 --reg-token。`）
 
 **A 的 API 連結換了**（快速通道重開、輪替）：B 要再跑一次 `llmop decryptor init --gateway-url wss://<新連結>/worker/ws`，然後重開 `llmop decryptor run`。
@@ -518,6 +655,38 @@ WARNING: decryptor 'this computer' is online but announces 0 models: encrypted r
 
 **怎麼重開**：關掉 `llmop serve` 的視窗（或按 Ctrl+C），再雙擊 `Start.bat`（Python 版：`llmop serve --open`）。
 管理頁「連線」最下面的「設定檔」卡有 `config.yaml` 的完整路徑。
+
+### 5.8 舊版（0.4.0a3 以前）：「上線的 worker 1 台」，但加密列不出模型
+
+**看到什麼**：管理頁「連線」的「佇列與加密」卡寫「上線的 worker 1 台」，明文也一切正常；可是用戶端 `llmop client add` 回
+`fingerprint_mismatch`、`client.models()` 是空的、加密入口的模型清單 0 筆。舊版**不會**紅字警告（0.4.0a4 起才有）。
+
+**為什麼**：舊版的解密端（當時叫 worker）讀的是**它自己的另一份 `config.json`**（位置見 [5.3](#53-解密端公布-0-個模型加密連不上的頭號原因) 的表），
+不看 `config.yaml`。當年 `llmop worker init` 寫進去的預設後端是 **Ollama（`http://127.0.0.1:11434`）**。
+你用的是 LM Studio 的話，它跑去問 Ollama，什麼都問不到：worker **上線了，但 0 個模型**。「上線的 worker 1 台」只代表連上了，不代表有模型。
+
+**怎麼辦**：最好的辦法是**更新到 0.4.0a4**（[0.3](#03-舊版先更新)），新版會自己沿用 `config.yaml` 的後端。暫時不能更新，才照下面手動改：
+
+1. **看 LM Studio 的埠號**：LM Studio 的開發者（Developer）分頁、本機伺服器那裡寫的位址。**常見是 1234 或 1235，以畫面為準，不要照抄。**
+   正常情況下它跟 `config.yaml` 裡 `backends` 的埠號一樣（`llmop check` 會印出來）。
+2. 用記事本打開解密端的 `config.json`，把 `backends` 那一段改成（`<埠號>` 換成第 1 步看到的數字）：
+
+   ```json
+     "backends": [
+       {"kind": "openai", "base_url": "http://127.0.0.1:<埠號>"}
+     ],
+   ```
+
+   - LM Studio 要寫 `openai`（它講「OpenAI 相容」的話），**不是** `lmstudio`。
+   - 只寫到埠號，**不要**加 `/v1`；只能是 `127.0.0.1` 或 `localhost`。
+   - 其他欄位（例如 `gateway_url`）不要動；注意逗號與括號，少一個整份就讀不了。
+3. **重開讀這份設定的那個程式**（舊版不會自動重新載入）：
+   - 另外開的 `llmop worker run`（免安裝版 `Start-Worker.bat`）視窗 → 關掉再開。
+   - `config.yaml` 的 `roles` 有 `worker`、由 `llmop serve` 一起帶起來的 → 關掉 `llmop serve` 的視窗再開。
+4. **確認**：
+   - 那個視窗的紀錄出現 `已連上閘道：worker_id=…，1 把金鑰，N 個模型`，**N 不是 0**（之後模型有變還會印 `模型清單已更新：…`）。
+   - 管理頁「佇列與加密」卡底下的「管理 worker →」（＝「設定 › Workers」）表格裡，那一列的「模型」欄列出模型。
+   - 用戶端之前 `add` 失敗的話，現在補 `llmop client pin --profile <名稱> --fingerprint <指紋>`，看到 `已釘選：<指紋>（模型：…）`。**不要 `forget`。**
 
 ## 6. 用戶端篇：拿到 key 的人
 
@@ -578,7 +747,7 @@ key 和秘密路徑只顯示一小部分，是故意的。
  ① llmop client prepare
     印出 public_key  ───── 交給他 ─────►   ② 建「必須加密」的 key，貼上你的 public_key
                                               
- ④ llmop client add   ◄──── 交給你 ─────   ③ API 連結 ＋ key ＋ worker 指紋
+ ④ llmop client add   ◄──── 交給你 ─────   ③ API 連結 ＋ key ＋ 解密端指紋
 ```
 
 #### 簽章公鑰是怎麼來的（零基礎版）
@@ -613,7 +782,9 @@ Send the public_key to the owner; they create your API key with it (encryption: 
 
 把 `public_key:` 後面那 43 個字元**交給管理員**。（`sig_key_id` 只是它的簡稱，不用給。）
 
-再執行一次同樣的指令不會做新的，第一行會變成 `Reusing the signing key …`，印出**同一把**公鑰。忘記抄的時候可以放心再跑。
+再執行一次同樣的指令不會做新的，第一行會變成 `Reusing the signing key …`，印出**同一把**公鑰，**不會換掉**。
+忘記抄、或想確認「我現在到底是哪一把」的時候，都可以放心再跑（程式裡的 `prepare_key("home")` 也一樣，回傳的第三個值 `created` 是 `False`）。
+只有 `forget` 之後、換電腦、或 `--profile` 名字打不一樣時，才會做出新的一把。
 
 **私鑰存在哪：**
 
@@ -668,8 +839,9 @@ test reply: …
 | `伺服器沒有公布這個指紋的金鑰（解密端沒上線、上線了但 0 個模型，或指紋打錯）；沒有釘選` | 見[第 8 節 `fingerprint_mismatch`](#8-常見錯誤對照表) | **不要 `forget`。** 問題排除後用下面的 `pin` 補上 |
 | `指紋不符，可能被調包，沒有釘選` | 伺服器給的資料跟指紋對不起來 | **停下來**，用別的管道跟管理員重新核對指紋 |
 | 再跑一次 `add` 出現 `設定檔「home」已存在…` | 上一次 `add` 其實已經把連結和 key 存好了，只差指紋沒對上 | **不要 `forget`。** 用下面的 `pin` |
+| 印了 `Decryptor fingerprint matches; pinned` 之後，`--test` 那一步出現 `錯誤（trust）：簽章公鑰與標頭的 sig_key_id 不符` | 指紋對了、設定檔也**已經存好、釘好**；是管理頁那把 key 綁的簽章公鑰不是你現在這一把 | **不要 `forget`、不要再跑 `add`。** 照 [6.7](#67-加密送出去回-bad_signature簽章公鑰對不上) 請管理員換綁 |
 
-**`add` 在指紋那一步失敗時，連結和 key 已經存好了**（設定檔處於「還沒完成」的狀態）。這時要做的是**補釘指紋**，不是重來：
+**`add` 在指紋那一步失敗時，連結和 key 已經存好了**（設定檔處於「還沒完成」`incomplete` 的狀態）。這時要做的是**補釘指紋**，不是重來：
 
 ```
 llmop client pin --profile home --fingerprint <FINGERPRINT>
@@ -680,6 +852,16 @@ llmop client pin --profile home --fingerprint <FINGERPRINT>
 ```
 已釘選：<FINGERPRINT>（模型：example-model）
 ```
+
+再用 `llmop client profiles` 確認，那一行變成 `e2e` `ready`（不再是 `incomplete`）就完成了：
+
+```
+home	e2e	ready	https://api.example.test/…	釘選 1
+```
+
+`pin` 也失敗、還是 `fingerprint_mismatch`？表示解密端那邊還沒好（沒上線、0 個模型），請管理員先照 [5.3](#53-解密端公布-0-個模型加密連不上的頭號原因)
+（舊版照 [5.8](#58-舊版040a3-以前上線的-worker-1-台但加密列不出模型)）修好，再跑一次 `pin`。**全程都不需要 `forget`**——`forget` 會刪掉簽章私鑰，
+之前交給管理員的公鑰就作廢了。
 
 #### 小心 `forget`：它會把簽章私鑰一起刪掉
 
@@ -763,6 +945,17 @@ llmop client set-link --profile home <新的 API 連結>
 
 **key、簽章金鑰、指紋都不用動。** 多一行 `（試連失敗：…已經存下，稍後再試）` 表示新連結存好了，只是現在連不上。
 
+**用戶端要改的地方一覽**（漏改一個，那個地方就會一直 `link_changed` 或連不上）：
+
+| 你用的方式 | 改哪裡 | 怎麼改 |
+|---|---|---|
+| SDK 設定檔（`llmop client add`／`add-plain` 建的） | **每一個**設定檔都要換：`llmop client profiles` 列出全部，明文、加密的各換一次 | `llmop client set-link --profile <名稱> <API_LINK>`（帶不帶結尾 `/v1` 都收） |
+| `.env` 或環境變數裡的 OpenAI 相容 Base URL | 那一行（例如 `OPENAI_BASE_URL=…`，名稱看你的程式） | 改成 `<API_LINK>/v1`（新連結**加上** `/v1`） |
+| 已經在跑的程式（常駐的服務、bot、排程、Jupyter 的 kernel） | 那個程式本身 | **重開**。`.env` 只在程式啟動時讀一次；已經建好的 `Client` 物件也不會自己重讀設定檔，要重開程式或重新 `Client.from_profile(...)` |
+| 用戶端代理（舊的 `llmop client proxy`） | 它的 `config.json` 的 `gateway_url` | 改成新連結，重開代理 |
+
+管理員那邊只要用**具名通道**（固定網域，見 [4.6](#46-開通道讓外面連得到)），網址就不會再變，用戶端也不用一直改。
+
 ### 6.5 在程式裡用（Python SDK）
 
 **問一句話、列出模型：**
@@ -776,10 +969,10 @@ try:
         for m in client.models():
             print("模型：", m.id)
 
-        # 問一句。思考型模型 max_tokens 至少給 4096。
+        # 問一句。會先思考的模型 max_tokens 建議 8192 以上（預設 4096 常不夠，見第 12 節）。
         reply = client.chat(
             {"messages": [{"role": "user", "content": "用一句話介紹你自己"}]},
-            max_tokens=4096,
+            max_tokens=8192,
         )
         print(reply["choices"][0]["message"]["content"])
 except SdkError as e:
@@ -834,7 +1027,7 @@ from openai import OpenAI
 client = OpenAI(base_url="https://api.example.test/<secret-path>/v1", api_key=os.environ["LLOP_API_KEY"])
 print([m.id for m in client.models.list()])
 reply = client.chat.completions.create(
-    model="any", max_tokens=4096,
+    model="any", max_tokens=8192,
     messages=[{"role": "user", "content": "你好"}],
 )
 print(reply.choices[0].message.content)
@@ -842,9 +1035,64 @@ print(reply.choices[0].message.content)
 
 注意：
 
-- 「必須加密」的 key 走這條路會被拒絕（403 `encryption_required`）。
-- 回答超過約 100 秒會被 Cloudflare 切斷（524）。
+- 「必須加密」的 key 走這條路會被拒絕（403 `encryption_required`，訊息 `This API key only works through the encrypted relay (/e2e/v1).`）。
+- 回答超過約 100 秒會被 Cloudflare 切斷（524）。會先思考的模型特別容易撞到，見[第 12 節](#12-會先思考的模型thinkingreasoning)。
 - 內容 Cloudflare 和閘道都看得到。
+- 連結換了：改 `.env` 之後要**重開程式**（見 [6.4](#64-連結換了set-link)）。
+
+### 6.7 加密送出去回 `bad_signature`（簽章公鑰對不上）
+
+**看到什麼**（這次真機實測碰到的）：加密設定檔 `client.models()` 正常列出模型、`llmop client self-check` 也可能全部 `PASS`，
+但一送對話（`client.chat(...)`，或 `llmop client add --test` 的測試那一步）就失敗：
+
+```
+錯誤（trust）：簽章公鑰與標頭的 sig_key_id 不符
+```
+
+自己寫程式時印出來是 `錯誤（trust）bad_signature：簽章公鑰與標頭的 sig_key_id 不符`。
+
+**意思**：管理頁上**這把 key 綁的簽章公鑰**，跟你這台電腦**現在**的簽章金鑰不是同一組。閘道拿 key 上綁的公鑰算出一個 `sig_key_id`，
+跟你請求裡帶的 `sig_key_id` 比，對不上就拒絕。（列模型不檢查簽章，所以 `models()` 會通；`self-check` 也不會用你真正的私鑰送對話，所以抓不到這個錯。）
+
+**常見原因：**
+
+| 原因 | 怎麼發生的 |
+|---|---|
+| 你 `forget` 過再重新 `prepare` | `forget` 會連簽章私鑰一起刪，再 `prepare` 就是一把全新的，舊公鑰作廢 |
+| 管理員建 key 時貼了**舊的**公鑰 | 例如你之前試過一次、後來又重做；或貼到別台電腦、別的設定檔的公鑰 |
+| `--profile` 名字跟 `prepare` 時不一樣 | 每個設定檔各有一把簽章金鑰 |
+| 換了電腦、重灌 | 私鑰跟著電腦走 |
+
+同一個錯誤碼還有兩種說法：`這把 API 金鑰還沒有登記簽章公鑰`（key 根本沒綁公鑰，例如它是「可選」的 key 而且沒貼）、
+`簽章驗證失敗`（印章本身不對，少見）。處理方法一樣。
+
+**怎麼辦（擇一）：**
+
+**(a) 把管理頁那把 key 換綁成你現在的公鑰**（建議；key 不用換）
+
+1. **用戶端**：印出**目前**的公鑰。這個指令是安全的，已經有金鑰時只會印出現有的那一把（第一行是 `Reusing the signing key …`），**不會換掉**：
+
+   ```
+   llmop client prepare --profile <名稱>
+   ```
+
+   ```
+   Reusing the signing key of profile '<名稱>' (the private key never leaves this computer).
+   public_key: <SIG_PUBLIC_KEY>
+   sig_key_id: <22 個字元>
+   ```
+
+   程式裡是 `public_key, sig_key_id, created = prepare_key("<名稱>")`（`created` 是 `False`＝沿用原本的）。
+   把 `public_key`（43 個字元）交給管理員；`sig_key_id` 自己記著，等一下核對用。
+2. **管理員**：管理頁「API Keys」→ 點那把 key 的**名稱**展開 →「加密」那一區的「**使用者的簽章公鑰**」→ 整串換成用戶端給的新公鑰 →「**儲存變更**」。
+   （指令也可以：`llmop set-key <金鑰 ID> --sig-key <SIG_PUBLIC_KEY>`。）
+3. **核對**：存好之後，同一個展開畫面「基本資料」底下的「簽章金鑰 ID」，要跟用戶端 `prepare` 印的 `sig_key_id` **一字不差**。
+4. **用戶端**：直接再送一次 `client.chat(...)`。設定檔、指紋、連結都不用動，**不用再跑 `add`**。
+
+**(b) 另外建一把新的「必須加密」key**：管理員照 [4.8](#48-建一把必須加密的-key) 用用戶端**現在** `prepare` 印的公鑰建新 key；
+用戶端用**新的設定檔名稱**（例如 `home2`）`llmop client add …`，或請管理員撤銷舊的那把。
+
+**不要做的事**：不要為了這個 `forget`——那會再換一次簽章金鑰，問題變得更亂。
 
 ---
 
@@ -872,6 +1120,7 @@ print(reply.choices[0].message.content)
 - [ ] 從卡片複製指紋（5.5）
 - [ ] **先**收到對方的簽章公鑰（43 個字元）
 - [ ] 建 key 時選「必須加密」並貼上那把公鑰（4.8）
+- [ ] 建好後點那把 key 展開，「簽章金鑰 ID」跟對方 `prepare` 印的 `sig_key_id` 一樣（不一樣就是貼錯了，[6.7](#67-加密送出去回-bad_signature簽章公鑰對不上)）
 - [ ] 私下交給對方「API 連結 ＋ key」；**另一個管道**交「指紋」
 
 之後要記得：
@@ -908,8 +1157,13 @@ print(reply.choices[0].message.content)
 - [ ] `llmop client add --profile <名稱> --api-link <API_LINK> --fingerprint <FINGERPRINT> --test`（6.2 ④）
 - [ ] 看到 `Decryptor fingerprint matches; pinned` 和 `transport: e2e`
 - [ ] `llmop client self-check --profile <名稱>` 全部 `PASS`（6.3）
-- [ ] 用 6.5 的程式問一句，有回答
-- [ ] 記住：**不要隨便 `forget`**；指紋沒對上用 `pin` 補
+- [ ] 用 6.5 的程式問一句，有回答（`self-check` 全 `PASS` 不代表簽章公鑰綁對了，一定要真的問一句）
+- [ ] 記住：**不要隨便 `forget`**；指紋沒對上用 `pin` 補；`bad_signature` 照 6.7 請管理員換綁
+
+之後要記得（明文、加密都一樣）：
+
+- [ ] 管理員說網址換了 → **每個**設定檔 `llmop client set-link`、`.env` 的 Base URL 一起改、重開正在跑的程式（6.4）
+- [ ] 會先思考的模型 → `max_tokens` 8192 以上（第 12 節）
 
 ---
 
@@ -922,13 +1176,14 @@ print(reply.choices[0].message.content)
 
 | 看到 | 為什麼 | 怎麼辦 |
 |---|---|---|
-| `key_expired`（HTTP 401） | 這把 key 有設到期時間，時間到了 | 請管理員延長到期時間，或建一把新的 |
+| `key_expired`（HTTP 401，訊息 `This API key has expired.`） | 這把 key 有設到期時間，時間到了。明文入口與 `GET /v1/me` 會明講；加密入口只回 `unauthorized`（見下面） | 請管理員在「API Keys」展開那把 key，改「到期時間（選填）」（留空＝永不過期），或建一把新的 |
 | `key_disabled`（HTTP 403） | 管理員**暫停**了這把 key（不是刪掉，可以再打開） | 請管理員重新啟用 |
 | `key_revoked`（HTTP 401） | 管理員**撤銷**了這把 key（救不回來） | 請管理員建一把新的 |
 | `invalid_api_key`（HTTP 401） | key 打錯、貼不完整，或根本不是這台伺服器的 key | 重新貼一次；確認連結和 key 是同一位管理員給的 |
-| `encryption_required`（HTTP 403） | 這是「必須加密」的 key，卻拿去走明文（例如直接填進 OpenAI 相容工具） | 用 `llmop client prepare` → `add` 建加密設定檔（6.2） |
-| `unauthorized`（**加密**入口） | 加密入口不細分原因：key 無效、**過期**、被撤銷、被暫停，都回這一個 | 用下面第 9 節的 `/v1/me` 檢查，或請管理員在管理頁看這把 key 的狀態 |
-| `bad_signature`（**加密**入口） | 印章不對：這把 key **沒綁簽章公鑰**，或綁的是**別把**公鑰（例如你 `forget` 之後重新 `prepare` 過、換了電腦、或 `--profile` 名字用錯） | `llmop client prepare --profile <名稱>` 再印一次公鑰，請管理員對照、換綁（4.8） |
+| `encryption_required`（HTTP 403，訊息 `This API key only works through the encrypted relay (/e2e/v1).`） | 這是「必須加密」的 key，卻拿去走明文（例如直接填進 OpenAI 相容工具、或打 `/v1/me`）。**key 本身是有效的** | 用 `llmop client prepare` → `add` 建加密設定檔（6.2）。只是想檢查 key 還能不能用，看到這個就代表能用（[第 9 節](#9-已知行為2026-12-實測版本-040a3)第 2 點） |
+| `unauthorized`（**加密**入口） | 加密入口不細分原因：key 無效、**過期**、被撤銷、被暫停，都回這一個 | 用 `GET <API_LINK>/v1/me` 檢查（不花額度；過期會明講 `key_expired`，見[第 9 節](#9-已知行為2026-12-實測版本-040a3)第 2 點），或請管理員在管理頁看這把 key 的狀態 |
+| `bad_signature`：`簽章公鑰與標頭的 sig_key_id 不符`（**加密**入口） | 管理頁這把 key 綁的簽章公鑰，**不是你現在這一把**（你 `forget` 後重新 `prepare` 過、管理員貼了舊的、換了電腦、或 `--profile` 名字用錯）。`models()` 照樣會通，只有送對話才失敗 | 照 [6.7](#67-加密送出去回-bad_signature簽章公鑰對不上)：`llmop client prepare --profile <名稱>` 印出**目前**的公鑰（不會換掉），請管理員換綁、核對「簽章金鑰 ID」 |
+| `bad_signature`：`這把 API 金鑰還沒有登記簽章公鑰` | 這把 key 根本沒綁簽章公鑰 | 同上，請管理員貼上你的公鑰 |
 
 ### 設定檔的問題（用戶端本機）
 
@@ -936,6 +1191,7 @@ print(reply.choices[0].message.content)
 |---|---|---|
 | `profile_exists`：`設定檔「…」已存在` | 這個名字已經有設定檔了。最常見：上一次 `add` 在核對指紋時失敗，但連結和 key 其實已經存好 | **加密的設定檔**：先試 `llmop client pin --profile <名稱> --fingerprint <指紋>`，通常這樣就好。真的要整個重來才 `llmop client forget --profile <名稱> --yes`——**它會連簽章私鑰一起刪**，之後要重新 `prepare` 並請管理員換綁公鑰（6.2）。**明文的設定檔**：`forget` 後重新 `add-plain` 即可，或換一個名字 |
 | `profile_incomplete`：`no signing key for this profile yet` | 要建加密設定檔，但這個名字還沒做過 `prepare`（或 `forget` 把私鑰刪了） | `llmop client prepare --profile <名稱>` → 公鑰交給管理員 → 再 `add` |
+| `llmop client profiles` 那一行是 `incomplete`；`self-check` 印 `FAIL  設定檔完整　還沒釘選解密端（llmop client pin）` | 上一次 `add` 在核對指紋時失敗；連結和 key 已經存好 | `llmop client pin --profile <名稱> --fingerprint <指紋>`，看到 `已釘選：…` 就好（6.2 ④）。**不是 `forget`** |
 | `profile_not_found`：`找不到設定檔「…」` | 名字打錯，或還沒建 | `llmop client profiles` 看有哪些 |
 | `key_revoked`：`設定檔「…」的 API key 已撤銷` | 設定檔裡的 key 被標成已撤銷或是空的 | 請管理員給新 key，重新建設定檔 |
 
@@ -957,16 +1213,18 @@ print(reply.choices[0].message.content)
 |---|---|---|
 | HTTP 429，`rate_limit_exceeded` | 這把 key 每分鐘的請求次數用完了 | 回應裡的 `Retry-After` 是「幾秒後可以再試」，等那麼久。SDK 裡是 `e.retry_after` |
 | HTTP 429，`tokens_limit_exceeded`（加密入口是 `quota_exceeded`） | 這把 key 在這個時段的 token 額度（用量桶）空了 | 同上，看 `Retry-After`。舊的用量會隨時間慢慢退出去，不用等整個時段。常常不夠就請管理員調等級 |
-| HTTP **524**，或大約 100 秒後斷掉、`timeout` | 明文的回答太久，Cloudflare 等不到就切斷 | 把 `max_tokens` 調小；或改用加密（不受這個限制）；或請管理員開公開串流（`server.public_stream`） |
-| 回答是**空白**（沒有錯誤） | 會先思考的模型：`max_tokens` 太小，全花在思考上，還沒開始寫答案 | `max_tokens` 至少 `4096`。`llmop client add --test` 的 `test reply:` 空白也是這個原因，不算失敗 |
-| `link_changed`：`API 連結已更換` | 通道網址換了，或管理員換了秘密路徑 | 跟管理員拿新連結 → `llmop client set-link --profile <名稱> <新連結>`（6.4）。key 不用換 |
+| HTTP **524**，或大約 100 秒後斷掉、`timeout` | 明文的回答太久，Cloudflare 等不到就切斷 | 改用加密（不受這個限制）；或把 `max_tokens` 調小；或請管理員開公開串流（`server.public_stream`）。見[第 12 節](#12-會先思考的模型thinkingreasoning) |
+| 回答是**空白**（沒有錯誤） | 會先思考的模型：`max_tokens` 太小，全花在思考上，還沒開始寫答案 | `max_tokens` 建議 `8192` 以上（[第 12 節](#12-會先思考的模型thinkingreasoning)）。`llmop client add --test` 的 `test reply:` 空白也是這個原因，不算失敗 |
+| `link_changed`：`API 連結已更換` | 通道網址換了（快速通道每次啟動都換主機名稱），或管理員換了秘密路徑 | 跟管理員拿新連結 → **每個**設定檔 `llmop client set-link --profile <名稱> <新連結>`、`.env` 的 Base URL 改成 `<新連結>/v1`、重開正在跑的程式（[6.4](#64-連結換了set-link) 的表）。key 不用換 |
 | `network_error`／分類是 `offline` | 連不上：管理員的 `llmop serve` 沒開、通道沒開，或你的網路有問題 | 請管理員確認視窗還開著、通道是開的 |
 
 ### 解密端
 
 | 看到 | 為什麼 | 怎麼辦 |
 |---|---|---|
-| 管理頁紅字「解密端上線了，但公布 0 個模型」／啟動視窗 `announces 0 models` | 解密端問不到模型：模型軟體沒開，或它接的不是你用的那個 | 照 5.3：先確認模型軟體開著；有「改成沿用閘道的後端」按鈕就按 |
+| 管理頁紅字「內建的解密端上線了，但公布 0 個模型」／啟動視窗 `announces 0 models` | 解密端問不到模型：模型軟體沒開，或它接的不是你用的那個 | 照 5.3：先確認模型軟體開著；有「改成沿用閘道的後端」按鈕就按 |
+| （舊版）「佇列與加密」卡寫「上線的 worker 1 台」，但加密列不出模型、用戶端 `fingerprint_mismatch` | 舊版解密端讀自己的 `config.json`，預設問 Ollama；你用的是 LM Studio | 更新到 0.4.0a4（[0.3](#03-舊版先更新)），或照 [5.8](#58-舊版040a3-以前上線的-worker-1-台但加密列不出模型) 改成 `openai` ＋ LM Studio 的埠號，重開那個程式 |
+| 照文件找不到「解密端」卡、按鈕名稱對不上 | 你是 0.4.0a3 以前的舊版 | [第 0 節](#0-先確認版本舊版畫面跟這份對不上時看這裡)：確認版本、先更新 |
 | 管理頁紅字「加密 key 現在連不上：沒有解密端上線」 | 有「必須加密」的 key，但解密端沒開 | 「解密端」卡打開開關（5.2）；模型在別台電腦就去那台跑 `llmop decryptor run` |
 | `閘道拒絕了註冊碼（可能已使用過或已過期）` | 註冊碼只能用一次、1 小時過期 | 管理頁撤銷那台「等待註冊」的，新增一台，拿新的註冊碼（5.4） |
 | `這台解密端尚未註冊：第一次執行請加上 --reg-token` | 另一台電腦的解密端第一次啟動沒帶註冊碼 | 加上 `--reg-token llmop_reg_…` |
@@ -976,8 +1234,9 @@ print(reply.choices[0].message.content)
 
 ## 9. 已知行為（2026-12 實測，版本 0.4.0a3）
 
-以下是一次真實整合實驗觀察到的行為（一台電腦同時當閘道、解密端、跑 LM Studio；另外兩個程式當用戶端；經 Cloudflare 快速通道連線）。
-之後的版本可能會變。
+以下是真實整合實驗觀察到的行為（一台電腦同時當閘道、解密端、跑 LM Studio；另外兩個程式當用戶端；經 Cloudflare 快速通道連線）。
+第 1–8 點是 0.4.0a3 時看到的，第 9 點是 0.4.0a4 的新功能，第 10–12 點是後來另一輪實測補的；之後的版本可能會變。
+要自己照同樣的配置測一遍，見[第 11 節](#11-一台電腦同時當閘道解密端用戶端照這個順序測)。
 
 1. **key 可以有到期時間。** 到期後明文入口回 401 `key_expired`，加密入口回 `unauthorized`。到期時間在管理頁建 key 或編輯 key 時設。
 2. **`GET <API 連結>/v1/me` 不花 token 額度，可以拿來做健康檢查。** 一次看出：key 還有沒有效、什麼時候到期、是不是「必須加密」、還剩多少用量。
@@ -985,6 +1244,8 @@ print(reply.choices[0].message.content)
    ```
    curl -H "Authorization: Bearer <API_KEY>" https://api.example.test/<secret-path>/v1/me
    ```
+
+   （Windows PowerShell 請把 `curl` 打成 **`curl.exe`**：PowerShell 5.1 的 `curl` 是另一個指令，不收 `-H`。cmd 視窗打 `curl` 就好。）
 
    **會看到**（節錄；`expires_at` 是到期時間，`null`＝不會過期）：
 
@@ -1003,19 +1264,29 @@ print(reply.choices[0].message.content)
    | 200 | key 有效；`key.encryption` 是 `optional`（可走明文） |
    | 401 `key_expired`／`key_revoked`／`invalid_api_key` | key 過期／被撤銷／不對 |
    | 403 `key_disabled` | key 被暫停 |
-   | 403 `encryption_required` | key 有效，而且是「必須加密」的（它不能走明文，所以明文的 `/v1/me` 不給看） |
+   | 403 `encryption_required`（訊息 `This API key only works through the encrypted relay (/e2e/v1).`） | key **有效**，而且是「必須加密」的（它不能走明文，所以明文的 `/v1/me` 不給看細節） |
    | 404，而且不是 JSON | API 連結換了（`link_changed`） |
 
-   用 SDK 的話是 `client.me()`。
+   **「必須加密」的 key 也能拿 `/v1/me` 檢查**：過期、撤銷、打錯的檢查排在「只能走加密」之前，
+   所以過期的加密 key 一樣回 401 `key_expired`；回 403 `encryption_required` 就表示 key 還有效。加密入口自己只會回籠統的 `unauthorized`，用這個比較看得出原因。
+
+   用 SDK 的話是 `client.me()`：明文設定檔的 `account` 就是上面這份；加密設定檔 key 有效時 `account` 是 `None`、
+   `account_error` 是 `"encryption_required"`，key 過期則丟 `SdkError`（`code` 是 `key_expired`）。
 3. **明文入口和加密入口是兩條獨立的路。** 明文一切正常時，加密入口可能是空的（沒有解密端在線，或解密端 0 個模型）。
    不要用「明文會通」推論「加密也會通」。
 4. **一次失敗的 `llmop client add` 會留下一個「未完成」的設定檔。** 連結和 key 已存好，只差釘選指紋；用 `llmop client pin` 接著做。
 5. **`llmop client forget` 會連簽章私鑰一起刪。** 之後要重新 `prepare`，並請管理員換綁公鑰。
 6. **快速通道的網址每次啟動都不同。** key、指紋、簽章金鑰都不受影響，只有 API 連結要換。
-7. **明文直連的長回答約 100 秒被切斷（524）；加密用輪詢，不受影響。**
-8. **思考型模型在 `max_tokens` 太小時回空白。** 建議至少 4096。
+7. **明文直連的長回答約 100 秒被切斷（524）；加密用輪詢，不受影響。** 那次的機器上，明文一次大約只能拿到 4600 個輸出 token 就被切
+   （跟顯示卡速度有關，你的機器數字會不同）。
+8. **思考型模型在 `max_tokens` 太小時回空白。** 簡單問題也花了約 1500–3500 個輸出 token 在思考；建議給 8192 以上（[第 12 節](#12-會先思考的模型thinkingreasoning)）。
 9. **用 LM Studio 時，`GET <API 連結>/v1/models` 會帶 `context_length`**（0.4.0a4 起）：是 LM Studio **目前載入**的 context，
    不是模型的最大值；沒載入的模型不帶這個欄位。程式可以用它決定一次塞多少內容。加密入口的模型清單目前還沒有這個欄位。
+10. **加密 key 綁錯簽章公鑰時，`models()` 會通、`chat()` 回 `bad_signature`**（`簽章公鑰與標頭的 sig_key_id 不符`），`self-check` 抓不到。
+    換綁之後就好，見 [6.7](#67-加密送出去回-bad_signature簽章公鑰對不上)。
+11. **舊版（0.4.0a3）的解密端讀自己的 `config.json`，預設問 Ollama**：用 LM Studio 時「上線的 worker 1 台」但 0 個模型，管理頁不警告。
+    0.4.0a4 起改成沿用 `config.yaml` 並紅字警告（[5.8](#58-舊版040a3-以前上線的-worker-1-台但加密列不出模型)）。
+12. **快速通道的主機名稱連 cloudflared 被自動重啟也會換**，不只是手動重開；秘密路徑不變。用戶端每個設定檔、`.env` 都要跟著換（[6.4](#64-連結換了set-link)）。
 
 ---
 
@@ -1032,3 +1303,86 @@ print(reply.choices[0].message.content)
 - **快速通道（quick tunnel）不適合長期用**：網址會變、沒有可用性保證。長期使用請設具名通道。
 - **管理員：不要把模型軟體（LM Studio、Ollama）或管理頁直接開到網路上。** 只用 `llmop` 自己的通道對外。對外前跑一次 `llmop audit exposure`。
 - **給每個人、每台裝置各一把 key。** 出事時只要撤銷那一把。
+
+---
+
+## 11. 一台電腦同時當閘道、解密端、用戶端：照這個順序測
+
+想在**自己這一台**先把明文和加密都測通，再交給別人？照下面的順序，一步過了才做下一步。
+這是真機實測走過的順序；**第 8 步（加密真的問到回答）在真機上還沒完整走通過【待實測】**，走通了請回報。
+
+**開始之前**：
+
+- 版本是 0.4.0a4（[第 0 節](#0-先確認版本舊版畫面跟這份對不上時看這裡)）。舊版的畫面和步驟不一樣。
+- LM Studio 載入了模型、本機伺服器開著，記下它畫面上的埠號（常見 1234 或 1235）。
+- `llmop serve` 開著，管理頁登得進去；「公開通道」打開了，複製好 API 連結（下面寫 `<API_LINK>`）。
+- 用戶端的指令打在同一台電腦：Python 版打在啟用了虛擬環境的終端機，免安裝版打在 `Command-Prompt.bat` 的視窗。
+- 為了分清楚，下面明文的設定檔叫 `tiny`、加密的叫 `e2e`（名字可以自己取）。
+
+| 步驟 | 做什麼 | 預期看到 | 不是這樣 |
+|---|---|---|---|
+| 1. 明文先通 | 管理頁「API Keys」建一把「加密：可選」的 key（[4.7](#47-建一把明文的-key)）→ `llmop client add-plain --profile tiny --api-link <API_LINK>`，貼上 key → `llmop client self-check --profile tiny` | `已建立明文設定檔「tiny」…`；self-check 每一行 `PASS` | **先不要碰加密。** 照[第 8 節](#8-常見錯誤對照表)「用量、太慢、連不到」修到明文會通 |
+| 2. 明文問一句 | 用 [6.5](#65-在程式裡用python-sdk) 的程式，把 `"home"` 換成 `"tiny"`，`max_tokens=8192` | 印出模型名稱，等一下印出回答 | 空白 → [第 12 節](#12-會先思考的模型thinkingreasoning)；約 100 秒斷掉（524）→ 明文的限制，加密不受影響 |
+| 3. 打開解密端 | 管理頁「連線」→「解密端」卡，右上角開關打開（新安裝通常已經開了） | 狀態徽章變成「上線」；啟動視窗有 `Fingerprint: <FINGERPRINT>` | 「這台伺服器沒有啟用加密模式」→ 要裝 `[secure]`；「沒有啟動」→ 看卡片上的紅字 |
+| 4. 確認模型數 ≥ 1 | 看卡片的「公布的模型」 | 列出 LM Studio 的模型（不是「0 個（加密請求會失敗）」），頁面最上面沒有紅字 | 0 個 → [5.3](#53-解密端公布-0-個模型加密連不上的頭號原因)（有「改成沿用閘道的後端」就按）；**這步沒過，後面全部會失敗** |
+| 5. 抄指紋 | 卡片「指紋（給用戶端）」按複製 | 22 個字元（下面寫 `<FINGERPRINT>`） | — |
+| 6. 用戶端做簽章金鑰 | `llmop client prepare --profile e2e` | `Created the signing key of profile 'e2e' …`、`public_key: <43 個字元>`、`sig_key_id: <22 個字元>`。把兩串都記下來 | 已經做過會印 `Reusing …`，一樣可以用（同一把） |
+| 7. 管理員建「必須加密」的 key | 「API Keys」→「建立 API Key」→「端對端加密」選**必須加密** →「使用者的簽章公鑰」貼**第 6 步的 `public_key`** →「建立金鑰」，抄下 key（只顯示一次）。再點這把 key 的名稱展開，看「簽章金鑰 ID」 | 建好的視窗列出 API 連結、指紋和用戶端要打的指令；「簽章金鑰 ID」**跟第 6 步的 `sig_key_id` 一字不差** | 貼錯會當場說貼成什麼（[第 2 節](#長相對照五串字一眼分辨)）；簽章金鑰 ID 對不上 → 貼到別把了，重貼第 6 步那一串 |
+| 8a. 用戶端存設定檔 | `llmop client add --profile e2e --api-link <API_LINK> --fingerprint <FINGERPRINT> --test`，貼上第 7 步的 key | `Saved profile 'e2e' …`、`Decryptor fingerprint matches; pinned: <FINGERPRINT>`、`transport: e2e  status: ready …`、`test reply: …`（思考型模型可能印「連上了，但模型這次沒回出字」，也算過） | 指紋那步失敗 → **不要 `forget`**，修好解密端後 `llmop client pin --profile e2e --fingerprint <FINGERPRINT>`（[6.2](#62-加密prepare--交公鑰--add) ④）；測試那步 `bad_signature` → [6.7](#67-加密送出去回-bad_signature簽章公鑰對不上) |
+| 8b. 確認設定檔 | `llmop client profiles` | 那一行是 `e2e`、`e2e`、`ready`、連結、`釘選 1`（中間用 Tab 隔開） | `incomplete` → 用 `pin` 補 |
+| 8c. 加密列模型、問一句【待實測】 | 下面的程式 | 先印出至少一個模型，再印出回答（思考型模型可能要等幾十秒；加密是輪詢，不會被 100 秒切斷） | `models()` 空的 → 回第 4 步；`models()` 有、`chat()` 回 `bad_signature` → [6.7](#67-加密送出去回-bad_signature簽章公鑰對不上) |
+| 9.（選做）確認加密 key 不能走明文 | `curl.exe -H "Authorization: Bearer <這把加密 key>" <API_LINK>/v1/me` | 403，`encryption_required`（＝key 有效、而且只能走加密） | 401 `key_expired` 等 → [第 8 節](#8-常見錯誤對照表) |
+
+第 8c 步的程式：
+
+```python
+from llmop.sdk import Client, SdkError
+
+try:
+    with Client.from_profile("e2e") as client:
+        print("模型：", [m.id for m in client.models()])
+        reply = client.chat({"messages": [{"role": "user", "content": "1+1 等於多少？"}]}, max_tokens=8192)
+        print(reply["choices"][0]["message"]["content"])
+except SdkError as e:
+    print(f"錯誤（{e.kind_hint}）{e.code}：{e.message}")
+```
+
+全部過了，就可以照同樣的步驟把 API 連結、key、指紋交給別人（他在自己的電腦做第 6、8 步，你做第 7 步）。
+
+---
+
+## 12. 會先思考的模型（thinking／reasoning）
+
+有些模型（例如 qwen3 系列）回答前會先「想」一大段，想完才開始寫答案。想的部分**也算輸出 token**，也受 `max_tokens` 限制。
+
+**實測看到的（同一台電腦跑 LM Studio，經快速通道；數字依模型與顯示卡而不同）：**
+
+| 項目 | 數字 |
+|---|---|
+| 簡單的問題，光思考就用掉 | 約 1500–3500 個輸出 token |
+| SDK 的預設 `max_tokens` | 4096（設定檔裡的預設值），**常常不夠** |
+| 建議 | **8192 以上**；長文、寫程式再往上加 |
+| 明文直連（不串流）被 Cloudflare 切斷 | 約 100 秒（524）；那台機器上約 4600 個輸出 token 就到極限 |
+| 加密 | 走「先收件、之後回來問好了沒」（輪詢），**不受 100 秒限制**（SDK 預設最多等 30 分鐘） |
+
+**回答一片空白是什麼意思**：不是壞掉，是 token 在「想」的階段就用完了，還沒輪到寫答案。
+回應裡的 `finish_reason` 通常是 `length`（被上限切掉）。把 `max_tokens` 調大再問一次。
+`llmop client add --test` 只給 256 個 token，空白很正常，不算失敗。
+
+**`max_tokens` 在哪裡設：**
+
+| 你用的方式 | 怎麼設 |
+|---|---|
+| Python SDK | 每次 `client.chat({...}, max_tokens=8192)` |
+| 明文設定檔的預設值 | 建的時候 `llmop client add-plain --profile <名稱> --api-link <API_LINK> --max-tokens 8192` |
+| OpenAI 相容工具 | 工具裡的「Max tokens／最大輸出」欄位，或程式的 `max_tokens=8192` |
+
+管理員在等級設了「單次回覆的輸出上限」（`max_output_tokens`）時，你要的 `max_tokens` 會被壓到那個值；給了 8192 還是空白，請管理員看一下等級設定。
+
+**怎麼選：**
+
+| 情況 | 建議 |
+|---|---|
+| 簡單問答 | `max_tokens` 8192，明文或加密都可以 |
+| 長文、寫程式、要想很久 | **走加密**（不會被 100 秒切斷），`max_tokens` 再加大（例如 16384） |
+| 只能用 OpenAI 相容工具（只能明文） | `max_tokens` 8192；需要更長時請管理員開公開串流（`server.public_stream`），工具也打開串流 |
