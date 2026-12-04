@@ -1,6 +1,6 @@
 # 交接文件 — LocalLLMOutsiderProvider
 
-## 目前狀態（v0.4.0a2，分支 `master-init`）
+## 目前狀態（v0.4.0a3，分支 `master-init`）
 
 **是什麼**：單一管理員的閘道，把本機 LLM（Ollama／LM Studio／vLLM／llama.cpp／任何 OpenAI 相容伺服器）用 API key＋每把 key 的上限
 分享出去。沒有使用者帳號。一個 `llmop serve` 開兩個入口：
@@ -24,7 +24,7 @@ tunnel: {enabled: false, mode: quick}
 ```
 
 **別人怎麼連**：base URL＝通道網址（管理頁「連線」或 `llmop tunnel show-api`）＋`/v1`，api_key＝管理頁建立的 `sk-llop-...`。
-任何 OpenAI SDK／工具都能用；Python 程式可用 `llmop.sdk`（[SDK.md](SDK.md)，介面凍結、0.4.0a2 沒改）。
+任何 OpenAI SDK／工具都能用；Python 程式可用 `llmop.sdk`（[SDK.md](SDK.md)，介面凍結、0.4.0a3 沒改）。
 `GET /v1/me` 看剩餘量與冷卻；`GET /v1/models` 只列這把 key 能用的模型。
 
 **模型模式**（業主尚未決定要不要保留強制單一模型，兩種都支援，由 `model` 切換）：見 [ADMIN_API.md](ADMIN_API.md)「Model allowlist」。
@@ -33,7 +33,7 @@ tunnel: {enabled: false, mode: quick}
 Docker：CI 的 `docker` job 會驗證 compose 檔、建映像並做冒煙測試（`--version`、預設密碼時 `serve` 拒絕啟動），但沒有在容器裡真的跑過服務；建映像時要從 GitHub 下載 cloudflared，偶爾因對方 502 失敗，重跑即可。
 
 **發布**：版本號在 `src/llmop/__init__.py`；文件裡的安裝連結指向同一版。發布＝從 `master-init` 推 tag `v<版本>`（例如
-`v0.4.0a2`），CI 會建 wheel／免安裝版並發成預發布。0.4.0a1、0.4.0a2 都已於 2026-12-04 發成預發布（tag 各自指在發版那個 commit）。`master-init` 上之後的改動記在 CHANGELOG 的「Unreleased」，下一版再發。
+`v0.4.0a3`），CI 會建 wheel／免安裝版並發成預發布。0.4.0a1、0.4.0a2、0.4.0a3 都已於 2026-12-04 發成預發布（tag 各自指在發版那個 commit）。`master-init` 上之後的改動記在 CHANGELOG 的「Unreleased」，下一版再發。0.4.0a3 之後 CI 的 docker job 會重試下載 cloudflared。
 
 ---
 

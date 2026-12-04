@@ -1,4 +1,4 @@
-# Admin API (v0.4.0a2)
+# Admin API (v0.4.0a3)
 
 The admin page is a static page served at `http://127.0.0.1:8781/` that talks only to
 the JSON API described here. Everything the page can do goes through these endpoints,
@@ -70,7 +70,7 @@ No auth.
 
 ```json
 {"logged_in": true, "csrf_token": "Zk3...", "expires_at": 1764800000.0,
- "password_set": true, "version": "0.4.0a2"}
+ "password_set": true, "version": "0.4.0a3"}
 ```
 
 When logged out: `logged_in: false`, `csrf_token: null`, `expires_at: null`.
@@ -104,7 +104,7 @@ Query: `probe=0` skips asking the backend (faster; `backend.ok` is then `null`).
 
 ```json
 {
-  "version": "0.4.0a2", "now": 1764790000.0, "started_at": 1764780000.0, "uptime_seconds": 10000,
+  "version": "0.4.0a3", "now": 1764790000.0, "started_at": 1764780000.0, "uptime_seconds": 10000,
   "local": {"admin_url": "http://127.0.0.1:8781/", "base_url": "http://127.0.0.1:8781",
             "v1_url": "http://127.0.0.1:8781/v1", "keyless": true, "streaming": true},
   "public": {"listener": "http://127.0.0.1:8782",

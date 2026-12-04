@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+## 0.4.0a3（預發布）
+
+- Docker：下載 cloudflared 失敗會重試，並確認下載的執行檔能跑（CI 的 docker job 曾因對方暫時回 502 失敗）。
 - SDK 錯誤分類：403 `key_disabled`（管理員暫停了 key）判成 `auth`（以前只看狀態碼，變成 `bad_request`）；
   429 `tokens_limit_exceeded` 明確判成 `rate`（帶 `retry_after`）。沒有新增 `kind_hint`，公開介面不變。
 - SDK 的錯誤訊息不再叫人「重新 enroll」：改指向 `llmop client prepare` → 管理員建 key → `llmop client add`，

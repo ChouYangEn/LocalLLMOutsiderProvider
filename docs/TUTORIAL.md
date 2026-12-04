@@ -1,7 +1,7 @@
 # 新手教學：把自己電腦上的模型分享給朋友，或使用朋友分享的模型
 
 這份教學寫給**沒什麼電腦概念的人**。照著一步一步做，每一步都寫了「要打什麼」「會看到什麼」「不是這樣怎麼辦」。
-以 **0.4.0a2**（預發布版）為準。每個指令的完整說明在 [docs/CLI.md](CLI.md)，SDK 在 [docs/SDK.md](SDK.md)，
+以 **0.4.0a3**（預發布版）為準。每個指令的完整說明在 [docs/CLI.md](CLI.md)，SDK 在 [docs/SDK.md](SDK.md)，
 加密模式在 [docs/secure/DEPLOY.md](secure/DEPLOY.md)。
 
 > **整體流程（v0.4）**：只有一位管理者（就是你）、一個啟動檔 `Start.bat`（＝`llmop serve`）。
@@ -53,9 +53,9 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
 
 1. **做什麼**：下載並解壓縮免安裝版。
 2. **打什麼**：不用打指令。用瀏覽器打開
-   <https://github.com/ChouYangEn0401/LocalLLMOutsiderProvider/releases/tag/v0.4.0a2>，
-   下載 `llmop-0.4.0a2-windows-x64-portable.zip`。在下載的檔案上按右鍵 →「解壓縮全部」，解到一個你找得到的地方（例如「文件」）。
-   解出來有**兩層資料夾**：先打開 `llmop-0.4.0a2-windows-x64-portable`，再打開裡面的 `llmop-0.4.0a2`（看得到 `Start.bat`、`Command-Prompt.bat` 的那一層）。
+   <https://github.com/ChouYangEn0401/LocalLLMOutsiderProvider/releases/tag/v0.4.0a3>，
+   下載 `llmop-0.4.0a3-windows-x64-portable.zip`。在下載的檔案上按右鍵 →「解壓縮全部」，解到一個你找得到的地方（例如「文件」）。
+   解出來有**兩層資料夾**：先打開 `llmop-0.4.0a3-windows-x64-portable`，再打開裡面的 `llmop-0.4.0a3`（看得到 `Start.bat`、`Command-Prompt.bat` 的那一層）。
    **雙擊 `Command-Prompt.bat`**。
 3. **會看到什麼**：一個黑色視窗。**這個視窗是「命令提示字元」（cmd），不是 PowerShell。** 上面寫：
 
@@ -66,7 +66,7 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
    在裡面打 `llmop --version`，會看到：
 
    ```
-   llmop 0.4.0a2
+   llmop 0.4.0a3
    ```
 
 4. **不是這樣怎麼辦**：
@@ -102,7 +102,7 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
    ```
 
    ```powershell
-   python -m pip install "localllm-outsider-provider[server,secure] @ https://github.com/ChouYangEn0401/LocalLLMOutsiderProvider/releases/download/v0.4.0a2/localllm_outsider_provider-0.4.0a2-py3-none-any.whl"
+   python -m pip install "localllm-outsider-provider[server,secure] @ https://github.com/ChouYangEn0401/LocalLLMOutsiderProvider/releases/download/v0.4.0a3/localllm_outsider_provider-0.4.0a3-py3-none-any.whl"
    ```
 
    ```powershell
@@ -112,7 +112,7 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
 3. **會看到什麼**：第一行印出 `Python 3.11` 以上的版本；啟用虛擬環境後提示字最前面多了 `(.venv)`；安裝最後一行是 `Successfully installed` 開頭；最後一行印出：
 
    ```
-   llmop 0.4.0a2
+   llmop 0.4.0a3
    ```
 
 4. **不是這樣怎麼辦**：
@@ -244,7 +244,7 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
 
    ```
    ==================================================================
-     llmop 0.4.0a2 - Local LLM Outsider Provider
+     llmop 0.4.0a3 - Local LLM Outsider Provider
 
      Admin page : http://127.0.0.1:8781/   (this computer only)
      Local API  : http://127.0.0.1:8781/v1   (API key optional)
@@ -573,7 +573,7 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
 2. **打什麼**：
 
    ```powershell
-   python -m pip install "localllm-outsider-provider[sdk] @ https://github.com/ChouYangEn0401/LocalLLMOutsiderProvider/releases/download/v0.4.0a2/localllm_outsider_provider-0.4.0a2-py3-none-any.whl"
+   python -m pip install "localllm-outsider-provider[sdk] @ https://github.com/ChouYangEn0401/LocalLLMOutsiderProvider/releases/download/v0.4.0a3/localllm_outsider_provider-0.4.0a3-py3-none-any.whl"
    ```
 
    裝好後：
