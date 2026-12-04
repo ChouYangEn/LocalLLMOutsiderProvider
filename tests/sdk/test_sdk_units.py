@@ -48,6 +48,8 @@ def _err(status: int, code: str | None, *, headers=None, text: str | None = None
     (429, "insufficient_quota", "quota"),
     (429, "queue_wait", "rate"),
     (429, "rate_limit_exceeded", "rate"),
+    (429, "tokens_limit_exceeded", "rate"),
+    (403, "key_disabled", "auth"),
     (403, "encryption_required", "bad_request"),
     (404, "model_not_found", "bad_request"),
     (400, "invalid_json", "bad_request"),
@@ -92,6 +94,42 @@ def test_network_errors(tmp_path):
     with _client(slow, tmp_path / "b") as c, pytest.raises(SdkError) as exc:
         c.models()
     assert exc.value.kind_hint == "timeout"
+
+
+def test_key_limit_codes_by_code_not_status():
+    # 伺服器的每把 key 限制（quota.py）：碼優先於 HTTP 狀態
+    assert kind_for("key_disabled", 403) == "auth"        # 只看狀態會變成 bad_request
+    assert kind_for("key_disabled", None) == "auth"
+    assert kind_for("tokens_limit_exceeded", 429) == "rate"
+    assert kind_for("rate_limit_exceeded", 429) == "rate"
+    assert kind_for("", 403) == "bad_request"             # 沒有碼的 403 照舊
+
+
+def test_tokens_limit_reply_keeps_retry_after_only(tmp_path):
+    # 伺服器的 429 帶 Retry-After 與 x-ratelimit-*；SdkError 只取 Retry-After（其他標頭不帶，見 SDK.md 第 4 節）
+    headers = {"Retry-After": "1260", "x-ratelimit-limit-tokens": "8000000",
+               "x-ratelimit-remaining-tokens": "0"}
+
+    def handler(request):
+        return httpx.Response(429, headers=headers, json={"error": {
+            "message": "Token limit for this key reached.", "type": "rate_limit_error",
+            "param": None, "code": "tokens_limit_exceeded"}})
+
+    with _client(handler, tmp_path) as c, pytest.raises(SdkError) as exc:
+        c.chat({"messages": [{"role": "user", "content": "x"}]})
+    err = exc.value
+    assert (err.code, err.kind_hint, err.status, err.retry_after) == ("tokens_limit_exceeded", "rate", 429, 1260.0)
+    assert not hasattr(err, "headers")
+
+
+def test_revoked_profile_points_to_prepare_add(tmp_path):
+    add_plain(LINK, KEY, profile="t", home=tmp_path)
+    store.update(store.load("t", home=tmp_path), status="revoked")
+    with Client.from_profile("t", home=tmp_path) as c, pytest.raises(SdkError) as exc:
+        c.chat({"messages": []})
+    assert exc.value.code == "key_revoked" and exc.value.kind_hint == "auth"
+    assert "enroll" not in exc.value.message
+    assert "add-plain" in exc.value.message and "管理員" in exc.value.message
 
 
 def test_kind_for_fallbacks():

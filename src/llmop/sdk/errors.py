@@ -5,8 +5,8 @@ kind_hint 只有這幾種（字串，契約）：
 | kind_hint      | 意思 |
 |---|---|
 | quota          | 額度用完（明文 429 insufficient_quota、401 key_exhausted、加密 429 quota_exceeded） |
-| auth           | 金鑰無效、過期、撤銷（401）；帳號停用 |
-| rate           | 太頻繁或排隊太多（其他 429，例如 queue_wait） |
+| auth           | 金鑰無效、過期、撤銷（401）；金鑰被管理員暫停（403 key_disabled）；帳號停用 |
+| rate           | 太頻繁或排隊太多（其他 429：rate_limit_exceeded、tokens_limit_exceeded、queue_wait）；帶 retry_after |
 | link_changed   | API 連結的秘密路徑回 404：連結已更換，要向服務提供者拿新連結 |
 | offline        | 連不上（網路、通道沒在跑、Cloudflare 530、worker 斷線） |
 | timeout        | 逾時（含 Cloudflare 524、閘道 504、整體期限） |
@@ -39,12 +39,14 @@ _CODE_KIND: dict[str, str] = {
     "invalid_api_key": "auth",
     "key_expired": "auth",
     "key_revoked": "auth",
+    "key_disabled": "auth",  # 403：管理員暫停了這把 key（可以再啟用）；不是請求格式的問題
     "unauthorized": "auth",
     "account_disabled": "auth",
     "invalid_credentials": "auth",
     "not_logged_in": "auth",
     # 頻率
-    "rate_limit_exceeded": "rate",
+    "rate_limit_exceeded": "rate",  # 每分鐘／每個時段的請求數
+    "tokens_limit_exceeded": "rate",  # 每個時段的 token 數；時段滾過去就恢復（Retry-After）
     "queue_wait": "rate",
     "too_many_attempts": "rate",
     # 信任
