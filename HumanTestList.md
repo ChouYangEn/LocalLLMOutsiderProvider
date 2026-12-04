@@ -19,6 +19,8 @@
 - [ ] 2026-12-04 · 快速通道網址換了的提示 · 開通道 → 「連線」按複製 API 連結 → 關掉 `llmop serve` 再開、再開通道 · 新的主機名稱不同、秘密路徑相同；管理頁最上面紅字「對外網址換了，之前給出去的已經失效」；再按一次複製後紅字消失；用戶端 `llmop client set-link` 後恢復
 - [ ] 2026-12-04 · `/v1/models` 的 context_length 是 LM Studio 載入的值 · LM Studio 用某個 context（例如 32768）載入模型 → `curl -H "Authorization: Bearer <key>" <API 連結>/v1/models` · 那個模型帶 `"context_length": 32768`（跟 LM Studio 畫面一致，不是模型最大值）；LM Studio 卸載模型後 30 秒內再問，欄位消失；管理頁「LLM 後端」卡的模型旁顯示同一個數字
 - [ ] 2026-12-04 · 建「必須加密」的 key 的提示 · 管理頁「API Keys」→ 建立 → 選「必須加密」；分別貼一串 `llmop_reg_…`、一串 22 個字元的指紋、正確的 43 字元公鑰 · 前兩種當場指出貼成什麼、不送出；解密端關掉時顯示「目前沒有解密端上線」警告；建好後視窗列出 API 連結、指紋與用戶端要執行的指令
+- [ ] 2026-12-04 · 【待實測】加密端到端：`e2e` 設定檔 `models()` 與 `chat()` 成功（key 綁對簽章公鑰之後）· 一台電腦同時當閘道、解密端、用戶端，照 [docs/GETTING_STARTED_PLAIN.md](docs/GETTING_STARTED_PLAIN.md) 第 11 節第 6～8c 步：`llmop client prepare --profile e2e` → 管理頁建「必須加密」key、貼 `public_key` → 展開那把 key 核對「簽章金鑰 ID」＝`sig_key_id` → `llmop client add --profile e2e --api-link <API 連結> --fingerprint <指紋> --test` → 第 8c 步的程式（`max_tokens=8192`）· `models()` 列出至少一個模型；`chat()` 印出回答、沒有 `bad_signature`；思考型模型超過 100 秒也不會被切斷；回報時遮掉 key、秘密路徑
+- [ ] 2026-12-04 · 新手文件第 0 節的更新步驟（從 0.4.0a3 升到 0.4.0a4）· 免安裝版：新資料夾解壓、複製 `config.yaml` 與整個 `data`；Python 版：`pip install --upgrade` 那一行；git 版：`git pull` 後 `pip install -e ".[server,secure]"`；三種都重開 `llmop serve` · `llmop --version` 是 `0.4.0a4`；管理頁左下角顯示 `llmop 0.4.0a4`、「連線」頁出現「解密端」卡；解密端指紋跟更新前一樣、用戶端什麼都不用改
 - [ ] 2026-12-04 · 別台電腦的解密端一行設定 · B 電腦 `llmop decryptor init --backend-type lmstudio --backend-url http://127.0.0.1:<埠號> --gateway-url wss://<API 連結>/worker/ws` → `llmop decryptor run --reg-token <註冊碼>` · 不用開記事本；連上後模型數不是 0；`llmop worker show-key` 仍可用並多印一行「已改名」
 
 ## 測過了
