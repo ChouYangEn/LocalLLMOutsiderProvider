@@ -53,8 +53,11 @@ def add_commands(sub: argparse._SubParsersAction) -> None:
     p.add_argument("key_id", help="要取消的指紋")
     _profile_arg(p)
 
-    p = sub.add_parser("self-check", help="檢查設定檔：檔案權限、連結、key、明文與沒簽章的請求是否被拒")
+    p = sub.add_parser("self-check", help="檢查設定檔：檔案權限、連結、key、明文與沒簽章的請求是否被拒；"
+                       "加密設定檔另外用真的簽章金鑰送一個 1 token 的請求")
     p.add_argument("--fix", action="store_true", help="先把檔案權限重新收緊")
+    p.add_argument("--no-send", action="store_true",
+                   help="不送簽章請求：只做唯讀檢查、不花額度（但抓不到管理頁綁錯簽章公鑰）")
     _profile_arg(p)
 
     p = sub.add_parser("forget", help="刪掉這台電腦上的設定檔（不撤銷伺服器上的 key）")
@@ -161,7 +164,11 @@ def _run(cmd: str, args: argparse.Namespace) -> int:
             print(f"已取消釘選：{args.key_id}")
             return 0
         if cmd == "self-check":
-            results = client.self_check(fix=args.fix)
+            send = client.transport == "e2e" and not args.no_send
+            if send:
+                print("這一步會送出一個 1 token 的請求：最後一項「簽章請求」用這台電腦的簽章金鑰送一筆真的請求"
+                      "（花極少額度），確認管理頁綁的簽章公鑰對得上。不想送就加 --no-send。", flush=True)
+            results = client.self_check(fix=args.fix, send=send)
             for item, ok, note in results:
                 print(f"{_ok(ok)}  {item}{('　' + note) if note else ''}")
             return 0 if all(ok for _i, ok, _n in results) else 1

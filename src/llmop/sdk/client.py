@@ -47,6 +47,18 @@ ACCOUNT_TIMEOUT_SECONDS = 60.0
 POLL_BACKOFF = (0.5, 1.0, 2.0, 4.0, 5.0)
 POLL_MIN_INTERVAL = 0.5
 TEST_MAX_TOKENS = 256  # add_key(test=True) 的那一筆測試請求；思考型模型 16 會回空白
+# self_check(send=True) 的「簽章請求」：只為了讓閘道與解密端驗簽章，1 個 token 就夠，模型回空白也算通過。
+SIGNED_CHECK_ITEM = "簽章請求（用這台電腦的簽章金鑰送 1 token）"
+SIGNED_CHECK_DEADLINE_SECONDS = 180.0
+_SIGNED_CHECK_HINTS = {
+    "quota": "額度用完，簽章沒測到",
+    "auth": "key 無效、過期、撤銷或被暫停，簽章沒測到",
+    "rate": "太頻繁或排隊太多，稍後再試",
+    "offline": "連不上，或沒有已釘選的解密端在線",
+    "timeout": "逾時，稍後再試",
+    "link_changed": "API 連結已更換，向服務提供者拿新連結",
+    "server": "伺服器那邊的錯，稍後再試",
+}
 E2E_PREFIX = "/e2e/v1"
 PLAIN_PREFIX = "/v1"
 _ANY_MODEL = ("", "any", "auto", "default")
@@ -618,8 +630,13 @@ class Client:
         return store.delete(self._profile)
 
     # -- 自我檢查 ----------------------------------------------------------
-    def self_check(self, *, fix: bool = False) -> list[tuple[str, bool, str]]:
-        """回 [(項目, 通過?, 說明)]。fix=True 先把檔案權限重新收緊。不送任何對話內容。"""
+    def self_check(self, *, fix: bool = False, send: bool = False) -> list[tuple[str, bool, str]]:
+        """回 [(項目, 通過?, 說明)]。fix=True 先把檔案權限重新收緊。
+
+        send=False（預設）：唯讀，不送任何對話內容，不花額度。
+        send=True：加密設定檔多一項「簽章請求」——用這台電腦真的簽章金鑰送一筆 max_tokens=1 的請求
+        （內容只有 "ping"，會花極少額度），抓得到「管理頁綁的簽章公鑰跟這台電腦的不同」；
+        唯讀的檢查抓不到，因為 /e2e/v1/models 不驗簽章。明文設定檔不受 send 影響。"""
         p = self._profile
         results: list[tuple[str, bool, str]] = []
 
@@ -659,7 +676,39 @@ class Client:
                 pass
             if pending:
                 add("伺服器有還沒釘選的新金鑰", True, "向服務提供者核對指紋後 llmop client pin：" + ", ".join(pending))
+            if send:
+                add(SIGNED_CHECK_ITEM, *self._signed_request_ok())
         return results
+
+    def _signed_request_ok(self) -> tuple[bool, str]:
+        """用這台電腦的簽章金鑰送一筆最小的真實請求（max_tokens=1），走跟 chat() 同一條簽章路徑。
+
+        模型回空白或 finish_reason=length 也算通過：閘道與解密端都已經驗過簽章，只是模型沒回字。"""
+        try:
+            completion = self.chat({"messages": [{"role": "user", "content": "ping"}]}, max_tokens=1,
+                                   transport="e2e", deadline=SIGNED_CHECK_DEADLINE_SECONDS)
+        except SdkError as exc:
+            if exc.code == "bad_signature":
+                return False, self._bad_signature_note()
+            hint = _SIGNED_CHECK_HINTS.get(exc.kind_hint, "")
+            return False, f"{exc.kind_hint}: {exc.code}" + (f"（{hint}）" if hint else "")
+        choice = (completion.get("choices") or [{}])[0] if isinstance(completion, dict) else {}
+        text = ((choice.get("message") or {}).get("content") or "") if isinstance(choice, dict) else ""
+        note = "閘道與解密端都接受了這台電腦的簽章"
+        if not (isinstance(text, str) and text.strip()):
+            note += "（模型沒回字，只給 1 個 token 時常見，不是錯誤）"
+        return True, note
+
+    def _bad_signature_note(self) -> str:
+        name = self._profile.name
+        note = ("這把 key 在管理頁綁的簽章公鑰，跟這台電腦的簽章金鑰不同（或還沒綁）。"
+                "請管理員在「API Keys」頁→這把 key→「使用者的簽章公鑰」換成 "
+                f"llmop client prepare --profile {name} 印出的 public_key")
+        try:
+            local_id = keyfile.key_info(keyfile.load(self._profile.signing_key_path))[1]
+        except (SdkError, OSError, ValueError):
+            return note
+        return note + f"。這台電腦目前的 sig_key_id：{local_id}（管理頁這把 key 的「簽章金鑰 ID」綁對了就會跟它一樣）"
 
     def _unsigned_refused(self) -> tuple[bool, str]:
         """用一把隨機、沒登記過的簽章金鑰送信封：閘道必須拒絕（bad_signature）。"""
@@ -689,9 +738,26 @@ def _require_new(name: str, home: str | Path | None, replace_existing: bool) -> 
     if not store.exists(name, home=home) or replace_existing:
         return
     try:
-        status = store.load(name, home=home).status
+        existing = store.load(name, home=home)
+        status, signed = existing.status, existing.has_signing_key
     except SdkError:
-        status = ""
+        status, signed = "", False
+    if status == "ready" and signed:
+        # 常見：add --test 在簽章那一步失敗（bad_signature）時，設定檔已經是 ready。這時重跑 add 沒用，
+        # forget 更糟：它會連簽章私鑰一起刪，之前交給管理員的公鑰就作廢。正確補救是請管理員換綁。
+        raise SdkError("profile_exists",
+                       f"設定檔「{name}」已經存在，而且可用（狀態 ready；llmop client self-check --profile {name} "
+                       f"會檢查，含一個 1 token 的簽章請求）。如果是因為 bad_signature（簽章不符）才想重來：不要 forget，"
+                       f"請管理員在「API Keys」頁→這把 key→「使用者的簽章公鑰」換成 llmop client prepare --profile {name} "
+                       f"印出的 public_key（prepare 對已經有的設定檔只印出現有的公鑰，不會換掉金鑰）。"
+                       f"要另建一個就換個名稱（--profile <新名稱>）。真的要整個重來才 "
+                       f"llmop client forget --yes --profile {name}：它會連簽章私鑰一起刪，"
+                       f"之前交給管理員的公鑰就作廢，要重新 prepare 並請管理員換綁")
+    if status == "ready":
+        raise SdkError("profile_exists",
+                       f"設定檔「{name}」已經存在，而且可用（狀態 ready；llmop client self-check --profile {name} 可檢查）。"
+                       f"要另建一個就換個名稱（--profile <新名稱>）；真的要整個重來才 "
+                       f"llmop client forget --yes --profile {name}")
     if status == "incomplete":
         # 最常見：上一次 add 在核對指紋那一步失敗（worker 沒上線、指紋打錯），連結和 key 其實已經存好了。
         # 補釘選就好；forget 會連簽章私鑰一起刪，之前交給管理員的公鑰就作廢了。
@@ -702,8 +768,8 @@ def _require_new(name: str, home: str | Path | None, replace_existing: bool) -> 
                        f"之前交給管理員的公鑰就作廢，要重新 prepare 並請管理員換綁")
     raise SdkError("profile_exists",
                    f"設定檔「{name}」已存在（狀態：{status or '讀不到'}；llmop client self-check --profile {name} 可檢查）。"
-                   f"要另建一個就換個名稱；真的要整個重來才 llmop client forget --profile {name}"
-                   f"（會連簽章私鑰一起刪）")
+                   f"要另建一個就換個名稱（--profile <新名稱>）；真的要整個重來才 "
+                   f"llmop client forget --yes --profile {name}（會連簽章私鑰一起刪）")
 
 
 def enroll(account_url: str, username: str, password: str, **_kw: Any) -> EnrollResult:
