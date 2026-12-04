@@ -1,9 +1,10 @@
 // 連線: where the API can be reached (local + tunnel), the tunnel switch, link rotation,
-// and the state of the LLM backend. API: GET /status, POST /tunnel, POST /tunnel/rotate,
-// PUT /tunnel/rotation.
-import {api, h, clear, icon, badge, button, card, dl, copyBox, maskGate, switchEl, alertBox, emptyState,
+// the decryptor (encrypted keys) and the state of the LLM backend. API: GET /status,
+// POST /tunnel, POST /tunnel/rotate, PUT /tunnel/rotation, POST /tunnel/link-copied,
+// POST /decryptor.
+import {api, h, clear, icon, badge, button, card, dl, copyBox, copyButton, maskGate, switchEl, alertBox, emptyState,
   loadingBlock, errorBlock, toastOk, toastError, formDialog, field, select, busy,
-  fmtWhen, fmtDuration, fmtDateTime, nowSec, TUNNEL_STATES} from "./core.js";
+  fmtWhen, fmtDuration, fmtDateTime, fmtCompact, nowSec, TUNNEL_STATES, TERMS} from "./core.js";
 
 export const meta = {
   title: "連線",
@@ -17,6 +18,12 @@ const MODE_LABELS = {
   off: "停用",
 };
 const ROTATION_PRESETS = [[0, "關閉"], [6, "每 6 小時"], [12, "每 12 小時"], [24, "每天"], [168, "每 7 天"]];
+const D = TERMS.decryptor;   // 解密端
+const SOURCE_LABELS = {gateway: "沿用閘道（config.yaml）的後端", gateway_default: "沿用閘道（config.yaml）的後端（舊設定沒改過，自動沿用）",
+  own: "自己的設定（解密端 config.json）"};
+const ACTION_LABELS = {enable: `開啟內建的${D}`, follow_gateway: "改成沿用閘道的後端", restart: `重新啟動${D}`};
+const ACTION_DONE = {enable: `內建的${D}已開啟，幾秒內會上線。`, disable: `內建的${D}已關閉。`,
+  follow_gateway: `${D}改成沿用閘道的後端，已重新載入。`, restart: `${D}已重新啟動。`};
 
 export function mount(root, ctx) {
   let status = null;       // last /status answer
@@ -75,7 +82,8 @@ export function mount(root, ctx) {
     signature = sig;
     clear(root, alerts(s), tiles(s),
       h("div", {class: "grid-2"}, tunnelCard(s), localCard(s)),
-      h("div", {class: "grid-2"}, backendCard(s), queueCard(s)));
+      h("div", {class: "grid-2"}, decryptorCard(s), backendCard(s)),
+      h("div", {class: "grid-2"}, queueCard(s), configCard(s)));
   }
 
   // ---------------------------------------------------------------- pieces
@@ -85,6 +93,21 @@ export function mount(root, ctx) {
       out.push(alertBox("crit", "設定檔有錯誤，目前沿用上一次的設定", s.config.reload_error));
     }
     for (const w of (s.config && s.config.warnings) || []) out.push(alertBox("warn", "設定提醒", w));
+    const restart = (s.config && s.config.restart_needed) || [];
+    if (restart.length) {
+      out.push(alertBox("warn", "有設定要重新啟動 llmop 才會生效",
+        restart.map((r) => `${r.setting}：目前用 ${r.running}，設定檔是 ${r.configured}`).join("；") +
+        "。關掉 llmop 的視窗再重新開（免安裝版：Start.bat）。"));
+    }
+    const link = s.tunnel && s.tunnel.link;
+    if (link && link.needs_resend) {
+      out.push(alertBox("crit", "對外網址換了，之前給出去的已經失效",
+        `${link.changed_at ? fmtWhen(link.changed_at) + " " : ""}換成新的網址（${link.host_changed ? "通道換了主機名稱" : "秘密路徑輪替了"}）。` +
+        "到下面「公開通道」按複製，把新網址交給每位用戶端；他們執行 llmop client set-link --profile <名稱> <新網址>。key 和指紋都不用換。"));
+    }
+    for (const p of ((s.decryptor && s.decryptor.problems) || []).filter((x) => x.level === "crit")) {
+      out.push(alertBox("crit", p.title, p.detail + "（詳見下面「" + D + "」卡）"));
+    }
     if (!s.backend.model) {
       out.push(alertBox("warn", "還沒有選擇模型", "請到「設定 › 後端與模型」選擇要提供的模型，否則請求會失敗。"));
     }
@@ -137,14 +160,21 @@ export function mount(root, ctx) {
     const body = [];
 
     if (t.status === "ready" && t.v1_url) {
+      const copied = () => api("POST", "/tunnel/link-copied", {}).then(() => load({quiet: true}));
+      const link = t.link || {};
       body.push(
-        h("div", {class: "field"}, h("span", {class: "field-label"}, "公開 API 位址（OpenAI 相容）"),
-          copyBox(t.v1_url, {what: "公開 API 位址", masked: maskGate(t.v1_url, t.url)}),
-          h("span", {class: "field-hint"}, "把這個位址和一把 API Key 交給使用者。連結裡有一段秘密路徑，請不要公開張貼。")),
+        link.needs_resend ? alertBox("crit", "網址換了", "之前給出去的網址已經失效。按下面的複製，把新的交給每位用戶端（llmop client set-link）。")
+          : link.copied ? h("p", {class: "field-hint"}, "✓ 這就是你上次複製出去的網址。網址換了（重開、斷線重連、輪替）這裡會用紅字提醒。")
+            : h("p", {class: "field-hint"}, "快速通道每次重開都會換網址；複製出去之後，網址換了這裡會提醒你。"),
+        h("div", {class: "field"}, h("span", {class: "field-label"}, "API 連結（交給用戶端；OpenAI 相容的 Base URL）"),
+          copyBox(t.v1_url, {what: "公開 API 位址", masked: maskGate(t.v1_url, t.url), onCopy: copied}),
+          h("span", {class: "field-hint"}, "交給拿 key 的人：這個連結＋一把 API Key（llmop client add-plain／add，或任何 OpenAI 相容工具）。" +
+            "連結裡有一段秘密路徑，請私下給、不要公開張貼。")),
         s.encrypted_mode && s.encrypted_mode.available && t.e2e_url
-          ? h("div", {class: "field"}, h("span", {class: "field-label"}, "端對端加密位址（E2E）"),
-            copyBox(t.e2e_url, {what: "加密位址", masked: maskGate(t.e2e_url, t.url)}),
-            h("span", {class: "field-hint"}, "給加密設為「必須」的金鑰使用（llmop client）。"))
+          ? h("details", {class: "details"}, h("summary", {}, "加密入口（llmop client 會自己接，通常不用複製）"),
+            h("div", {class: "field"},
+              copyBox(t.e2e_url, {what: "加密位址", masked: maskGate(t.e2e_url, t.url), onCopy: copied}),
+              h("span", {class: "field-hint"}, "用戶端一樣填上面那個 API 連結；SDK 自己會走這條。")))
           : null);
     } else if (t.status === "starting") {
       body.push(h("div", {class: "inline-status"}, h("span", {class: "spinner", "aria-hidden": "true"}),
@@ -158,7 +188,8 @@ export function mount(root, ctx) {
     if (t.status !== "error" && t.last_error) body.push(alertBox("warn", "上一次的通道錯誤", t.last_error));
 
     body.push(dl([
-      ["模式", MODE_LABELS[t.mode] || t.mode],
+      ["模式", t.mode === "quick" ? h("span", {}, MODE_LABELS.quick, " ",
+        h("a", {class: "link", href: "#/settings/service"}, "改用固定網域 →")) : (MODE_LABELS[t.mode] || t.mode)],
       ["下次啟動時", t.remembered == null ? "依設定檔的 tunnel.enabled" : t.remembered ? "自動開啟（記住上次的選擇）" : "保持關閉（記住上次的選擇）"],
       t.status === "ready" ? ["連線時間", fmtDateTime(t.ready_at)] : null,
       t.restarts ? ["自動重啟次數", String(t.restarts)] : null,
@@ -291,8 +322,12 @@ export function mount(root, ctx) {
         ["位址", h("code", {}, b.base_url || "–")],
         ["提供的模型", s.backend.model ? h("strong", {}, s.backend.model) : badge("尚未選擇", "warn")],
         ["後端上的模型", !probed ? h("span", {class: "muted"}, "檢查中…")
-          : models.length ? h("div", {class: "chips"}, models.map((m) =>
-            h("span", {class: "chip" + (m === s.backend.model ? " chip-on" : "")}, m)))
+          : models.length ? h("div", {class: "chips"}, models.map((m) => {
+            const c = backend.contexts && backend.contexts[m];
+            return h("span", {class: "chip" + (m === s.backend.model ? " chip-on" : ""),
+              title: c ? `context ${c.toLocaleString("en-US")} tokens（用戶端從 /v1/models 的 context_length 看得到）` : null},
+            m, c ? h("small", {}, ` · context ${fmtCompact(c)}`) : null);
+          }))
             : h("span", {class: "muted"}, backend.ok ? "後端沒有回報模型" : "–")],
         b.backends > 1 ? ["後端數量", String(b.backends)] : null,
       ]),
@@ -300,19 +335,104 @@ export function mount(root, ctx) {
   }
 
   function queueCard(s) {
-    const e = s.encrypted_mode || {};
-    return card("佇列與加密", {iconName: "layers", desc: "同時處理的請求數，以及端對端加密的狀態。"},
+    return card("佇列", {iconName: "layers", desc: "同時處理的請求數與排隊情況。"},
       dl([
         ["同時處理（slots）", String(s.queue.slots)],
         ["進行中", String(s.queue.running)],
         ["等待中", String(s.queue.waiting)],
-        ["端對端加密", e.available ? badge("可使用", "good") : badge("未啟用", "neutral")],
-        e.available ? ["上線的 worker", e.workers_online > 0 ? `${e.workers_online} 台`
-          : h("span", {}, "0 台 ", h("span", {class: "muted"}, "（加密請求需要 worker 上線）"))] : null,
-        ["設定檔", h("code", {class: "break"}, (s.config && s.config.path) || "未使用設定檔")],
       ]),
-      h("div", {class: "card-foot"}, h("a", {class: "link", href: "#/settings/service"}, "調整佇列 →"),
-        h("a", {class: "link", href: "#/settings/workers"}, "管理 worker →")));
+      h("div", {class: "card-foot"}, h("a", {class: "link", href: "#/settings/service"}, "調整佇列 →")));
+  }
+
+  // ---------------------------------------------------------------- decryptor
+  async function decryptorAction(action, btn) {
+    await busy(btn, async () => {
+      try {
+        await api("POST", "/decryptor", {action});
+        toastOk(ACTION_DONE[action]);
+      } catch (e) {
+        toastError(e, "沒有完成");
+      }
+      await load({quiet: true});
+    });
+  }
+
+  function actionButton(action, kind = "") {
+    const b = button(ACTION_LABELS[action], {small: true, kind});
+    b.addEventListener("click", () => decryptorAction(action, b));
+    return b;
+  }
+
+  function decryptorCard(s) {
+    const d = s.decryptor || {};
+    const bi = d.built_in || {};
+    const desc = `「必須加密」的 key 要靠${D}：它握有解密的鑰匙，解開內容交給模型。同一台電腦時它就內建在 llmop 裡，不用另外開程式、不用註冊碼。`;
+    if (!d.available) {
+      return card(D, {iconName: "lock", desc}, emptyState("lock", "這台伺服器沒有啟用加密模式",
+        "需要安裝 secure 套件（pip install \"localllm-outsider-provider[secure]\"；免安裝版已內含）。只用明文的 key 時不需要。"));
+    }
+    const online = d.online || [];
+    const mine = online.find((x) => x.built_in);
+    let state;
+    if (!bi.enabled) state = badge("內建的沒開", "neutral");
+    else if (mine && mine.models.length) state = badge("上線", "good");
+    else if (mine) state = badge("上線但 0 個模型", "crit");
+    else if (bi.state === "running" || bi.state === "starting") state = badge("連線中…", "warn");
+    else state = badge("沒有啟動", "crit");
+    const toggle = switchEl({checked: !!bi.enabled, label: `內建的${D}`,
+      onChange: async (next) => {
+        await api("POST", "/decryptor", {action: next ? "enable" : "disable"});
+        toastOk(ACTION_DONE[next ? "enable" : "disable"]);
+        await load({quiet: true});
+      }, errorTitle: `內建的${D}沒有切換`});
+    const body = [];
+    for (const p of d.problems || []) {
+      const box = alertBox(p.level === "crit" ? "crit" : "warn", p.title, p.detail);
+      if (p.action && ACTION_LABELS[p.action]) box.lastChild.append(h("div", {class: "btn-row"}, actionButton(p.action, "primary")));
+      body.push(box);
+    }
+    if (bi.enabled) {
+      const fp = bi.key_id;
+      body.push(dl([
+        ["指紋（給用戶端）", fp ? h("span", {class: "btn-row"}, h("code", {}, fp), copyButton(fp, "指紋"))
+          : h("span", {class: "muted"}, "還沒有金鑰")],
+        ["公布的模型", mine ? (mine.models.length ? h("div", {class: "chips"}, mine.models.map((m) => h("span", {class: "chip"}, m)))
+          : h("span", {class: "crit-text"}, "0 個（加密請求會失敗）")) : h("span", {class: "muted"}, "–")],
+        ["後端", h("span", {}, (bi.backends || []).map((b) => `${b.kind} ${b.base_url}`).join("、") || "–",
+          bi.backend_source ? h("div", {class: "muted small"}, SOURCE_LABELS[bi.backend_source] || bi.backend_source) : null)],
+        ["設定檔", bi.config_path ? h("span", {class: "btn-row"}, h("code", {class: "break"}, bi.config_path),
+          copyButton(bi.config_path, "設定檔路徑")) : "–"],
+        ["改了設定", h("span", {class: "muted small"}, "config.yaml、這份設定檔或金鑰改了都會自動重新載入，不用重開 llmop。")],
+      ]));
+      if (fp) body.push(h("p", {class: "field-hint"}, "指紋請用另一個管道（當面、電話、另一個通訊軟體）交給用戶端，不要跟連結和 key 放在同一則訊息。"));
+    } else {
+      body.push(h("p", {class: "muted"}, `打開右上角的開關：建立${D}的鑰匙、後端沿用上面的 LLM 後端設定，幾秒內上線。只發明文的 key 可以不開。`));
+    }
+    const others = online.filter((x) => !x.built_in);
+    if (others.length) {
+      body.push(h("div", {class: "subsection"}, h("h3", {}, `別台電腦的${D}`),
+        h("ul", {class: "meta-list small"}, others.map((o) => h("li", {}, `${o.name}：${o.models.length} 個模型`,
+          o.key_ids.length ? h("span", {}, "，指紋 ", h("code", {}, o.key_ids[0]), copyButton(o.key_ids[0], "指紋")) : null)))));
+    }
+    const foot = [h("a", {class: "link", href: "#/settings/workers"}, `別台電腦的${D}（註冊碼）→`)];
+    if (bi.enabled) foot.unshift(actionButton("restart"));
+    return card(D, {iconName: "lock", desc, actions: [state, h("span", {class: "switch-label"}, bi.enabled ? "開啟" : "關閉"), toggle]},
+      body, h("div", {class: "card-foot"}, foot));
+  }
+
+  // ---------------------------------------------------------------- config files
+  function configCard(s) {
+    const c = s.config || {};
+    const bi = (s.decryptor && s.decryptor.built_in) || {};
+    return card("設定檔", {iconName: "settings", desc: "多數設定在管理頁「設定」改，存檔就生效；CLI 只是輔助。"},
+      dl([
+        ["閘道設定（config.yaml）", c.path ? h("span", {class: "btn-row"}, h("code", {class: "break"}, c.path), copyButton(c.path, "設定檔路徑"))
+          : "未使用設定檔"],
+        [`${D}設定`, bi.config_path ? h("code", {class: "break"}, bi.config_path) : h("span", {class: "muted"}, "–")],
+        ["存檔就生效", "後端、模型、佇列、等級、通道模式（下次開通道）、" + D + "的開關與後端"],
+        ["要重開 llmop", "連接埠（listeners）、資料夾（server.data_dir）"],
+      ]),
+      h("div", {class: "card-foot"}, h("a", {class: "link", href: "#/settings/backend"}, "到「設定」→")));
   }
 
   start();

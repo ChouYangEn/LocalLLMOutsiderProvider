@@ -392,8 +392,8 @@ class DecryptorControl:
                            f"backend instead ({describe_backends(wcfg.backends)})")
         if self._key_said != current.key_id:
             self._key_said = current.key_id
-            self.out(f"  {terms.DECRYPTOR.capitalize()} : built in, key_id {current.key_id} "
-                     "(clients pin this fingerprint)")
+            self.out(f"  Fingerprint: {current.key_id}   ({terms.DECRYPTOR} key; users of "
+                     "encrypted keys pin it)")
         key = (tuple(_pairs(wcfg.backends)), tuple(b.api_key for b in wcfg.backends),
                tuple(k.key_id for k in keys.ordered()), wcfg.max_concurrency,
                tuple(sorted(wcfg.expose_models)), wcfg.request_timeout,
@@ -492,8 +492,8 @@ def summary(state: Any) -> dict:
     """``/admin/api/status`` → ``decryptor``: the built-in decryptor, the connected ones
     and the problems (see :func:`diagnose`)."""
     ctl = getattr(state, "decryptor", None)
-    built_in = ctl.status() if ctl is not None else {"enabled": False, "state": "off"}
     built_in_id = ctl.worker_id() if ctl is not None else None
+    built_in = ctl.status() if ctl is not None else {"enabled": False, "state": "off"}
     online = online_decryptors(state, built_in_id)
     cfg = state.config
     if ctl is None:

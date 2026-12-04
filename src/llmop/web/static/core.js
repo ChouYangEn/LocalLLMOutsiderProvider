@@ -374,13 +374,14 @@ export async function copyText(text, what = "內容") {
   }
 }
 
-export function copyButton(getText, what = "內容", {label = null, kind = ""} = {}) {
+export function copyButton(getText, what = "內容", {label = null, kind = "", onCopy = null} = {}) {
   const btn = h("button", {type: "button", "aria-label": "複製" + what, title: "複製" + what,
     class: ["btn", "btn-sm", kind && "btn-" + kind, label ? "" : "icon-btn"].filter(Boolean).join(" ")},
   icon("copy"), label ? h("span", {}, label) : null);
   btn.addEventListener("click", async () => {
     const ok = await copyText(typeof getText === "function" ? getText() : getText, what);
     if (!ok) return;
+    if (onCopy) Promise.resolve().then(onCopy).catch(() => {});
     const use = btn.querySelector("use");
     use.setAttribute("href", "#i-check");
     btn.classList.add("copied");
@@ -393,7 +394,7 @@ export function copyButton(getText, what = "內容", {label = null, kind = ""} =
  * A read-only value with a copy button. `masked` is what is shown until the eye button is
  * pressed (for links that contain the secret path); copy always copies the real value.
  */
-export function copyBox(value, {what = "內容", masked = null} = {}) {
+export function copyBox(value, {what = "內容", masked = null, onCopy = null} = {}) {
   const code = h("code", {class: "copy-value"}, masked || value);
   const box = h("div", {class: "copy-box"}, code);
   if (masked && masked !== value) {
@@ -407,7 +408,7 @@ export function copyBox(value, {what = "內容", masked = null} = {}) {
     });
     box.append(eye);
   }
-  box.append(copyButton(value, what));
+  box.append(copyButton(value, what, {onCopy}));
   return box;
 }
 

@@ -174,7 +174,12 @@ def _sig_key(value: Any) -> str | None:
     except (ProtocolError, ValueError):
         raw = b""
     if len(raw) != 32:
-        raise bad("'sig_public_key' must be a base64url Ed25519 public key (32 bytes); "
+        text = value.strip()
+        what = ("that is a registration token (llmop_reg_...), " if text.startswith("llmop_reg_")
+                else "that is an API key, " if text.startswith(("sk-llop-", "llmop_sk_"))
+                else "that looks like a decryptor fingerprint (22 characters), " if len(text) == 22
+                else "")
+        raise bad(f"'sig_public_key' must be a base64url Ed25519 public key (32 bytes); {what}"
                   "the user gets it from: llmop client prepare", "sig_public_key")
     return value.strip()
 
@@ -329,7 +334,7 @@ def build_admin_router(state: AppState) -> APIRouter:
         out: dict[str, Any] = {
             "type": b.type if b else None, "base_url": b.root_url if b else None,
             "model": cfg.model or None, "backends": len(cfg.backends),
-            "ok": None, "models": None, "error": None,
+            "ok": None, "models": None, "contexts": None, "error": None,
         }
         if not probe or b is None:
             if b is None:
@@ -338,7 +343,9 @@ def build_admin_router(state: AppState) -> APIRouter:
         try:
             models = await asyncio.wait_for(state.router.list_models(), 8.0)
             ids = [m.id for m in models]
-            out.update(ok=True, models=ids)
+            # context per model as /v1/models reports it (LM Studio: the loaded context)
+            out.update(ok=True, models=ids,
+                       contexts={m.id: m.context_length for m in models if m.context_length})
             if cfg.model and not state.router.lookup(models, cfg.model):
                 out.update(ok=False, error=f"The model {cfg.model!r} is not on the backend.")
         except asyncio.TimeoutError:

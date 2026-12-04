@@ -115,6 +115,10 @@ class TunnelControl:
                 if url:
                     out(f"  API (public): {mask_api_link(url)}/v1   (full link: admin page or "
                         "llmop tunnel show-api)")
+                    if settings.mode == "quick":
+                        out("  Quick tunnel: this host name is new at every start (and after a "
+                            "reconnect); the secret path stays. If clients had an older link: "
+                            "copy the new one on the admin page, they run llmop client set-link.")
 
         kwargs = {"on_url": on_url, "public_url": settings.public_url, "name": NAME,
                   "forbidden_ports": forbidden_tunnel_ports(cfg), "single_instance": False}

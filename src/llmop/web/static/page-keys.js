@@ -4,7 +4,7 @@
 import {api, qs, h, clear, icon, badge, button, iconButton, copyBox, copyButton, switchEl, select, field, meter,
   alertBox, emptyState, loadingBlock, errorBlock, toastOk, toastError, toast, confirmAction, formDialog, openDialog,
   showFieldError, clearFieldErrors, countdown, busy, dl,
-  fmtCompact, fmtAgo, fmtDateTime, fmtWhen, fmtHours, nowSec, KEY_STATES, COOLDOWN_REASONS, LIMIT_LABELS} from "./core.js";
+  fmtCompact, fmtAgo, fmtDateTime, fmtWhen, fmtHours, nowSec, KEY_STATES, COOLDOWN_REASONS, LIMIT_LABELS, TERMS} from "./core.js";
 
 export const meta = {
   title: "API Keys",
@@ -13,6 +13,43 @@ export const meta = {
 };
 
 const ENCRYPTION_OPTIONS = [["optional", "可選"], ["required", "必須加密"]];
+const D = TERMS.decryptor;   // 解密端
+const SIG_PLACEHOLDER = "例如 9fK2…（43 個字元）";
+const SIG_HINT = "誰給你：拿這把 key 的人，在他自己的電腦執行 llmop client prepare，把印出的 public_key（43 個字元）交給你，貼在這裡。" +
+  `不是註冊碼（llmop_reg_ 開頭），也不是${D}指紋（22 個字元）。「必須加密」時必填。`;
+
+/** Why a pasted signing key is clearly wrong (null = looks fine). */
+export function sigProblem(value) {
+  const v = (value || "").trim();
+  if (!v) return null;
+  if (v.startsWith("llmop_reg_")) return "這是註冊碼（給別台電腦的解密端報到用），不是簽章公鑰。請向用戶端要 llmop client prepare 印出的 public_key。";
+  if (v.startsWith("sk-llop-") || v.startsWith("llmop_sk_")) return "這是 API key，不是簽章公鑰。請向用戶端要 llmop client prepare 印出的 public_key。";
+  if (v.length === 22) return `這看起來是${D}指紋（22 個字元），不是簽章公鑰（43 個字元）。`;
+  if (!/^[A-Za-z0-9_-]{43}$/.test(v)) return "簽章公鑰是 43 個英數字（含 - 與 _）。請確認整串都貼上了、前後沒有空白或引號。";
+  return null;
+}
+
+/** For the create / edit forms: is a decryptor online with models? (null = unknown) */
+async function decryptorState() {
+  try {
+    const d = (await api("GET", "/decryptor")).decryptor;
+    const online = (d.online || []).filter((x) => (x.models || []).length);
+    return {available: d.available, online, fingerprints: online.flatMap((x) => x.key_ids || []).slice(0, 3)};
+  } catch (e) {
+    return null;
+  }
+}
+
+function decryptorNote(st) {
+  if (!st) return null;
+  if (!st.available) return alertBox("crit", "這台伺服器沒有啟用加密模式", "「必須加密」的 key 建了也用不了。需要 secure 套件（免安裝版已內含）。");
+  if (!st.online.length) {
+    return alertBox("warn", `目前沒有${D}上線（或上線了但 0 個模型）`,
+      `key 建得出來，但用戶端會連不上（fingerprint_mismatch）。先到「連線」頁讓${D}上線：同一台電腦按「開啟內建的${D}」。`);
+  }
+  return alertBox("info", `建好之後交給用戶端三樣：API 連結、這把 key、${D}指紋`,
+    `指紋：${st.fingerprints.join("、")}（「連線」頁可以複製）。指紋請用另一個管道給。`);
+}
 const COLUMNS = 9;
 
 const pad = (n) => String(n).padStart(2, "0");
@@ -351,10 +388,10 @@ export function mount(root, ctx) {
     const limits = limitInputs(k.custom_limits);
     const models = modelInput(k.models);
     const enc = select(ENCRYPTION_OPTIONS, k.encryption, {name: "encryption"});
-    const sig = h("textarea", {class: "input mono", name: "sig_public_key", rows: "3", spellcheck: "false",
-      placeholder: "使用者執行 llmop client prepare 後得到的 Ed25519 公鑰"});
+    const sig = h("textarea", {class: "input mono", name: "sig_public_key", rows: "2", spellcheck: "false",
+      placeholder: SIG_PLACEHOLDER});
     sig.value = k.sig_public_key || "";
-    const sigField = field("使用者的簽章公鑰", sig, {hint: "「必須加密」時必填。"});
+    const sigField = field("使用者的簽章公鑰", sig, {hint: SIG_HINT});
 
     ed.sync = () => {
       const t = tierSel.value || tiers.default_tier;
@@ -399,6 +436,8 @@ export function mount(root, ctx) {
       if ((tierSel.value || null) !== (k.tier || null)) body.tier = tierSel.value || null;
       if (enc.value !== k.encryption) body.encryption = enc.value;
       if ((sig.value.trim() || null) !== (k.sig_public_key || null)) body.sig_public_key = sig.value.trim() || null;
+      const bad = body.sig_public_key ? sigProblem(body.sig_public_key) : null;
+      if (bad) { showFieldError(form, {field: "sig_public_key", message: bad}); return; }
       const exp = fromLocalInput(expires.value);
       if (toLocalInput(exp) !== toLocalInput(k.expires_at)) body.expires_at = exp;
       const custom = limits.value();
@@ -435,9 +474,11 @@ export function mount(root, ctx) {
     const tierSel = select(tierOptions(), "", {name: "tier"});
     const tierInfo = h("span", {class: "field-hint"});
     const enc = select(ENCRYPTION_OPTIONS, "optional", {name: "encryption"});
-    const sig = h("textarea", {class: "input mono", name: "sig_public_key", rows: "3", spellcheck: "false",
-      placeholder: "使用者執行 llmop client prepare 後得到的 Ed25519 公鑰"});
-    const sigField = field("使用者的簽章公鑰", sig, {hint: "「必須加密」時必填。"});
+    const sig = h("textarea", {class: "input mono", name: "sig_public_key", rows: "2", spellcheck: "false",
+      placeholder: SIG_PLACEHOLDER});
+    const sigField = field("使用者的簽章公鑰", sig, {hint: SIG_HINT});
+    const encNote = h("div", {"aria-live": "polite"});
+    let encChecked = false;
     const expires = h("input", {class: "input", type: "datetime-local", name: "expires_at"});
     const limits = limitInputs(null);
     const models = modelInput([]);
@@ -445,6 +486,11 @@ export function mount(root, ctx) {
       tierInfo.textContent = tierSummary(tiers.tiers[tierSel.value || tiers.default_tier], tiers.window_hours);
       limits.setTier(tierSel.value);
       sigField.hidden = enc.value !== "required";
+      encNote.hidden = enc.value !== "required";
+      if (enc.value === "required" && !encChecked) {
+        encChecked = true;
+        decryptorState().then((st) => clear(encNote, decryptorNote(st)));
+      }
     };
     tierSel.addEventListener("change", sync);
     enc.addEventListener("change", sync);
@@ -458,8 +504,8 @@ export function mount(root, ctx) {
         field("備註", note),
         h("div", {class: "form-row"},
           h("div", {}, field("等級", tierSel), tierInfo),
-          field("端對端加密", enc)),
-        sigField,
+          field("端對端加密", enc, {hint: "必須加密：只接受用戶端用 llmop SDK 加密的請求，Cloudflare 與閘道看不到內容。"})),
+        sigField, encNote,
         h("details", {class: "details"}, h("summary", {}, "進階：到期時間、可用模型與自訂限制"),
           field("到期時間", expires, {hint: "留空 = 永不過期。"}),
           models.el,
@@ -472,7 +518,12 @@ export function mount(root, ctx) {
           return false;
         }
         const body = {name: name.value.trim(), note: note.value, tier: tierSel.value || null, encryption: enc.value};
-        if (enc.value === "required") body.sig_public_key = sig.value.trim() || null;
+        if (enc.value === "required") {
+          body.sig_public_key = sig.value.trim() || null;
+          const bad = body.sig_public_key ? sigProblem(body.sig_public_key)
+            : "「必須加密」要先貼上用戶端的簽章公鑰（他執行 llmop client prepare 得到的 43 個字元）。";
+          if (bad) { showFieldError(form, {field: "sig_public_key", message: bad}); return false; }
+        }
         if (expires.value) body.expires_at = fromLocalInput(expires.value);
         const custom = limits.value();
         if (custom) body.custom_limits = custom;
@@ -505,6 +556,22 @@ export function mount(root, ctx) {
     api("GET", "/status?probe=0").then((s) => {
       const ready = s.tunnel.status === "ready" && s.tunnel.v1_url;
       const base = ready ? s.tunnel.v1_url : s.local.v1_url;
+      if (key.encryption === "required") {
+        const online = ((s.decryptor && s.decryptor.online) || []).filter((x) => (x.models || []).length);
+        const fps = online.flatMap((x) => x.key_ids || []);
+        const link = ready ? s.tunnel.base_url : null;
+        clear(infoHost,
+          h("div", {class: "share-head"}, h("strong", {}, "給用戶端（加密）")),
+          dl([
+            ["API 連結", link ? h("span", {class: "btn-row"}, h("code", {class: "break"}, link), copyButton(link, "API 連結"))
+              : h("span", {class: "muted"}, "公開通道目前關閉：到「連線」頁打開後再複製")],
+            [`${D}指紋`, fps.length ? h("span", {class: "btn-row"}, h("code", {}, fps[0]), copyButton(fps[0], "指紋"))
+              : h("span", {class: "crit-text"}, `目前沒有${D}上線（或 0 個模型）：用戶端會連不上，先到「連線」頁處理`)],
+          ]),
+          h("p", {class: "field-hint"}, "用戶端執行：llmop client add --profile <名稱> --api-link <API 連結> --fingerprint <指紋> --test，" +
+            "再貼上這把 key。指紋請用另一個管道給。"));
+        return;
+      }
       const text = `Base URL: ${base}\nAPI Key: ${secret}` + (s.backend.model ? `\nModel: ${s.backend.model}` : "");
       clear(infoHost,
         h("div", {class: "share-head"}, h("strong", {}, "給使用者的連線資訊"),

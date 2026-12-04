@@ -125,3 +125,17 @@ def test_settings_tell_where_the_decryptor_config_is(stack):
     login(c)
     s = c.get(API + "/settings").json()
     assert s["decryptor_config_path"].replace("\\", "/").endswith("worker/config.json")
+
+
+def test_admin_page_uses_the_new_endpoints_and_name():
+    from pathlib import Path
+
+    static = Path(__file__).resolve().parents[1] / "src" / "llmop" / "web" / "static"
+    conn = (static / "page-connection.js").read_text(encoding="utf-8")
+    keys = (static / "page-keys.js").read_text(encoding="utf-8")
+    settings = (static / "page-settings.js").read_text(encoding="utf-8")
+    assert '"/tunnel/link-copied"' in conn and '"/decryptor"' in conn and "TERMS" in conn
+    assert '"/decryptor"' in keys and "sigProblem" in keys
+    for text in (conn, keys, settings):  # people never see the old vague name
+        visible = [line for line in text.splitlines() if "Worker" in line or "worker 指紋" in line]
+        assert visible == [], visible
