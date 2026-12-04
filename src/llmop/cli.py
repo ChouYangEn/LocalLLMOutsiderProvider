@@ -673,7 +673,7 @@ def cmd_create_key(args) -> int:
         opts = _key_options(cfg, args)
         if opts.get("encryption") == "required" and not opts.get("sig_public_key"):
             raise CliError("--encryption required needs --sig-key (the user's signing public "
-                           "key from: llmop client keygen)", 2)
+                           "key from: llmop client prepare)", 2)
         secret, rec = store.create_api_key("admin", args.name, None, **opts)
     finally:
         store.close()

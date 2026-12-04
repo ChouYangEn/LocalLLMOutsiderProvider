@@ -94,7 +94,7 @@ class AdminRoute(APIRoute):
 
 # --------------------------------------------------------------------------- helpers
 def _sig_key_id(sig_public_key: str | None) -> str | None:
-    """The client's sig_key_id (what ``llmop client keygen`` prints) for a key."""
+    """The client's sig_key_id (what ``llmop client prepare`` prints) for a key."""
     if not sig_public_key:
         return None
     try:
@@ -175,7 +175,7 @@ def _sig_key(value: Any) -> str | None:
         raw = b""
     if len(raw) != 32:
         raise bad("'sig_public_key' must be a base64url Ed25519 public key (32 bytes); "
-                  "get it from: llmop client keygen", "sig_public_key")
+                  "the user gets it from: llmop client prepare", "sig_public_key")
     return value.strip()
 
 

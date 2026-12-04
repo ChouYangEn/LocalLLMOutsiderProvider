@@ -352,7 +352,8 @@ def test_create_and_set_key(config_file, capsys):
     finally:
         store.close()
     assert run(capsys, "--config", config_file, "create-key", "x", "--tier", "nope")[0] == 2
-    assert run(capsys, "--config", config_file, "create-key", "x", "--encryption", "required")[0] == 2
+    code, _, err = run(capsys, "--config", config_file, "create-key", "x", "--encryption", "required")
+    assert code == 2 and "llmop client prepare" in err and "keygen" not in err
 
     code, out, _ = run(capsys, "--config", config_file, "set-key", rec.id, "--name", "bot",
                        "--disable", "--reset-usage")

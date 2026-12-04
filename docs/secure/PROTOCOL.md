@@ -178,7 +178,7 @@ JSON，然後填充。只有兩種形狀：
 ## 3. 用戶端 ↔ 閘道的 HTTP
 
 所有 `/e2e/v1/*` 呼叫都帶 `Authorization: Bearer <API 金鑰>`（`sk-llop-…`；v0.1 的 `llmop_sk_…` 仍接受）。
-這把金鑰必須登記了簽章公鑰（在帳號網站建立加密 key 時貼上 `llmop client keygen` 印出的 `public_key`）。
+這把金鑰必須登記了簽章公鑰（管理員在管理頁建立加密 key 時貼上用戶端 `llmop client prepare` 印出的 `public_key`；v0.2 的單一設定檔用 `llmop client keygen`，格式相同）。
 
 ### 3.1 `POST /e2e/v1/chat/completions`
 
