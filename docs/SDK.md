@@ -27,7 +27,8 @@ v0.4 沒有使用者帳號：API key 由**服務提供者（管理員）在管�
 llmop client prepare --profile home
 ```
 
-在這台電腦產生 Ed25519 簽章金鑰對（已有就沿用），印出 `public_key` 與 `sig_key_id`。**私鑰不離開這台電腦。**
+在這台電腦產生 Ed25519 簽章金鑰對（已有就沿用：第一行印 `Reusing the signing key …`、`prepare_key()` 回傳的 `created` 是 `False`，
+**不會換掉**，所以可以隨時再跑一次看「現在是哪一把」），印出 `public_key`（43 字元）與 `sig_key_id`（22 字元）。**私鑰不離開這台電腦。**
 把 `public_key` 交給服務提供者；他在管理頁建立 key，「加密」選「必須加密」（`encryption: required`）並貼上公鑰，
 再把 API 連結與 key 交回來。然後：
 
@@ -40,8 +41,11 @@ key 在終端機提示輸入（不回顯，不收命令列參數）。這個指�
 1. 存下 API 連結與 key（設定檔先標 `incomplete`）。沒有先 `prepare` 會停下來（`profile_incomplete`）。
 2. 到 `<API 連結>/e2e/v1/models` 找指紋相符的解密端公鑰，**用公鑰重新算一次指紋**，對上了才釘選。
    對不上就停下來（`SdkError(kind_hint="trust")`），設定檔維持 `incomplete`；
-   跟服務提供者核對後用 `llmop client pin --profile home --fingerprint <指紋>` 補上。
-3. `--test` 會送一句「ping」確認通了。
+   跟服務提供者核對後用 `llmop client pin --profile home --fingerprint <指紋>` 補上（成功印 `已釘選：<指紋>（模型：…）`，
+   `llmop client profiles` 那一行變成 `e2e` `ready`）。**不要用 `forget` 重來**：它會連簽章私鑰一起刪，交給服務提供者的公鑰就作廢。
+3. `--test` 會送一句「ping」確認通了（回答上限 256；思考型模型可能回空白，不算失敗）。這一步才第一次用到簽章：
+   印 `bad_signature`（`簽章公鑰與標頭的 sig_key_id 不符`）時，設定檔已經存好、釘好，只是服務提供者那把 key 綁的公鑰不是這一把，
+   見下面第 4 節的 `bad_signature`。
 
 `--encryption optional`：key 也可以走明文。舊的 `enroll`（帳號密碼）已移除，呼叫會得到說明改用 prepare／add 的 `SdkError`。
 
@@ -72,12 +76,15 @@ key 在終端機提示輸入。明文模式的內容，閘道與 Cloudflare 都�
 from llmop.sdk import Client, SdkError
 
 with Client.from_profile("home") as client:
-    reply = client.chat({"messages": [{"role": "user", "content": "你好"}]}, max_tokens=512)
+    reply = client.chat({"messages": [{"role": "user", "content": "你好"}]}, max_tokens=8192)
     print(reply["choices"][0]["message"]["content"])      # OpenAI 的 chat.completion
     print([m.id for m in client.models()])
     print(client.me())                                     # 設定檔與帳號資訊（秘密路徑、key 都遮掉）
 ```
 
+- `max_tokens`：不給就用設定檔的預設值（4096；`add-plain --max-tokens N` 可改明文設定檔的預設）。**會先思考的模型簡單問題也常先想
+  1500–3500 個 token**，4096 常不夠、會回空白；建議 8192 以上。服務提供者的等級設了「單次回覆的輸出上限」時會被壓到那個值。
+  明文不串流，大約 100 秒會被 Cloudflare 切斷（524），長回答走加密（細節見 [GETTING_STARTED_PLAIN.md 第 12 節](GETTING_STARTED_PLAIN.md#12-會先思考的模型thinkingreasoning)）。
 - `transport`：設定檔預設 `auto`＝有簽章金鑰而且有釘選的解密端就走 `e2e`，否則 `plain`；`chat(..., transport="plain")` 可以強制。
 - `model`：加密模式不給（或給 `any`）就用第一個已釘選解密端的模型；明文模式由伺服器決定（llmop 是單一模型）。
 - 不支援串流：`stream: true` 會被拒。加密模式自動用 202＋輪詢，避開 Cloudflare 約 100 秒的 524。
@@ -102,6 +109,16 @@ with Client.from_profile("home") as client:
 | `unknown` | 其他 | |
 
 `trust` 是安全問題，呼叫端不應該自動換到別的來源後默默繼續。
+
+**`bad_signature`（`trust`）最常見的原因不是攻擊，是簽章公鑰綁錯**：訊息 `簽章公鑰與標頭的 sig_key_id 不符`＝服務提供者在這把 key 上綁的公鑰，
+不是這個設定檔現在的簽章金鑰（`forget` 後重新 `prepare` 過、貼了舊的、換了電腦）；`這把 API 金鑰還沒有登記簽章公鑰`＝根本沒綁。
+`models()` 不檢查簽章，所以會照常成功，只有 `chat()` 失敗；`self_check()` 也抓不到。修法：`prepare_key(profile)`（不會換掉現有的）
+取得 `public_key`，請服務提供者換綁（管理頁那把 key 的「使用者的簽章公鑰」，或 `PATCH /admin/api/keys/{id}` 的 `sig_public_key`），
+並核對管理頁的「簽章金鑰 ID」等於你的 `sig_key_id`。設定檔不用動。步驟見 [GETTING_STARTED_PLAIN.md 6.7](GETTING_STARTED_PLAIN.md#67-加密送出去回-bad_signature簽章公鑰對不上)。
+
+**檢查 key 還有沒有效，不花額度**：`client.me()`（＝`GET <API 連結>/v1/me`）。明文 key 回 `account`（等級、上限、剩餘量、`expires_at`）；
+「必須加密」的 key 有效時 `account` 是 `None`、`account_error` 是 `"encryption_required"`（伺服器回 403 `This API key only works through the encrypted relay (/e2e/v1).`）；
+過期、撤銷、打錯的 key 不管哪一種都丟 `SdkError`（`key_expired`／`key_revoked`／`invalid_api_key`，`auth`）。加密入口本身只回籠統的 `unauthorized`，要分辨原因用這個。
 
 **錯誤碼優先於 HTTP 狀態**：有認得的 `code` 就照上表分類，沒有才看狀態（401→`auth`、429→`rate`、其他 4xx→`bad_request`、
 5xx→`server`）。所以同樣是 403，`key_disabled` 是 `auth`，`encryption_required` 是 `bad_request`。
@@ -133,6 +150,13 @@ llmop client set-link --profile home https://api.example.test/<新的秘密路�
 
 程式裡是 `client.set_link(url)`（預設會試連 `<連結>/health`，回 True／False）。API key 與釘選都不受影響。
 
+注意：
+
+- 快速通道（quick tunnel）的主機名稱**每次啟動都會換**（重開、cloudflared 被自動重啟都算），秘密路徑不變；這時也會收到 `link_changed`。
+- **每個設定檔各存一份連結**：同一台電腦有好幾個設定檔（例如明文一個、加密一個）就要各 `set-link` 一次。
+- 已經建好的 `Client` 物件**不會自己重讀設定檔**：別的程式（或指令）改了連結之後，長駐的程式要重開，或重新 `Client.from_profile(...)`。
+- 用 `.env` 給 OpenAI 相容工具 Base URL 的，改成 `<新連結>/v1`，程式同樣要重開才會讀到。
+
 ## 6. 金鑰：釘選、撤銷、刪除
 
 | 指令 | 程式 | 做什麼 |
@@ -142,13 +166,15 @@ llmop client set-link --profile home https://api.example.test/<新的秘密路�
 | `llmop client unpin X` | `client.unpin_worker(X)` | 取消釘選 |
 | — | `client.pending_worker_keys()` | 伺服器公布了、但還沒釘選的指紋（只提醒，**絕不自動信任**） |
 | `llmop client forget [--yes]` | `client.forget()` | 刪掉本機設定檔與簽章私鑰（不撤銷伺服器上的 key） |
+| `llmop client self-check [--fix]` | `client.self_check(fix=False)` | 見下 |
 
 撤銷 key、換簽章公鑰由管理員在管理頁做（v0.4 沒有帳號，`client.revoke()`／`client.rotate_signing_key()` 會回
 `SdkError`）。要換簽章金鑰：`forget` 後重新 `prepare`，把新公鑰交給管理員（`PATCH /admin/api/keys/{id}` 的 `sig_public_key`）。
-| `llmop client self-check [--fix]` | `client.self_check(fix=False)` | 見下 |
+只是想知道「現在是哪一把」不用 `forget`：再跑一次 `prepare` 只會印出現有的那一把。
 
 `self-check` 不送任何對話內容，檢查：檔案權限只有本人、設定檔完整、API 連結連得到、key 有效、
 （必須加密的 key）明文被拒、（加密）用一把沒登記過的簽章金鑰送的請求被拒、有沒有還沒釘選的新解密端金鑰。
+**它不會用你真正的簽章金鑰送請求**，所以服務提供者綁錯公鑰（`bad_signature`）時它仍然全部 `PASS`；要確認就真的 `chat()` 一次。
 
 ## 7. 私鑰檔的權限
 

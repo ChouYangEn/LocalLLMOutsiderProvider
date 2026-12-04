@@ -42,10 +42,9 @@ Docker：CI 的 `docker` job 會驗證 compose 檔、建映像並做冒煙測試
 
 **發布**：版本號在 `src/llmop/__init__.py`；文件裡的安裝連結指向同一版。發布＝從 `master-init` 推 tag `v<版本>`（例如
 `v0.4.0a4`），CI 會建 wheel／免安裝版並發成預發布。0.4.0a1、0.4.0a2、0.4.0a3 都已於 2026-12-04 發成預發布（tag 各自指在發版那個 commit）。
-**0.4.0a4 已在 repo 裡準備好**（版本號、文件的安裝連結與檔名、CHANGELOG 的 `0.4.0a4（預發布）` 段）：tag `v0.4.0a4` 要指在含
-`__version__ = "0.4.0a4"` 的那個 commit，推上去、CI 發成預發布之後才算發布；在那之前文件裡 0.4.0a4 的下載連結打不開。
+**0.4.0a4 已於 2026-12-04 發成預發布**（tag `v0.4.0a4`；資產有免安裝版 zip、wheel、sdist），文件裡 0.4.0a4 的下載連結都可以用。
 之後的改動記在 CHANGELOG 的「Unreleased」，下一版再發。CI 的 docker job 從 0.4.0a3 起會重試下載 cloudflared。
-ntu_easy_llm 的 `[llop]` extra 目前釘 0.4.0a3；0.4.0a4 發布後要它那邊另外改釘版網址。
+ntu_easy_llm 的 `[llop]` extra 目前仍釘 0.4.0a3；下次發版時再到它那邊改釘版網址。
 
 **GitHub 帳號**：已改名為 `ChouYangEn`，舊帳號名只靠 GitHub 轉址，被別人註冊就會失效。文件、`pyproject.toml`、CI 一律寫新帳號名，
 `tests/test_github_owner.py` 會擋追蹤中的檔案再出現舊帳號名當 repo owner（git 作者的 noreply 信箱除外）。
@@ -65,6 +64,14 @@ ntu_easy_llm 的 `[llop]` extra 目前釘 0.4.0a3；0.4.0a4 發布後要它那�
 - **別台電腦的解密端設定不能在管理頁改**（檔案在那台電腦）；用 `llmop decryptor init --backend-type … --gateway-url …`。
 - **舊文件的名詞**：`docs/secure/DEPLOY.md`、`PROTOCOL.md`、`SECURITY.md` 與歷史交辦單仍用 worker（協定用語）；安全邊界段落已改。
 - **LM Studio 原生 API 的欄位**（`/api/v1/models` 的 `loaded_instances[].config.context_length`）只用假伺服器測過，待真機確認。
+- **`llmop client self-check` 抓不到「簽章公鑰綁錯」**：它只用一把隨機金鑰確認「沒登記的簽章會被拒」，不會用設定檔真正的私鑰送請求；
+  `/e2e/v1/models` 也不檢查簽章。所以管理頁那把 key 綁了別把公鑰時，`models()` 與 self-check 全過、`chat()` 才回 `bad_signature`
+  （`簽章公鑰與標頭的 sig_key_id 不符`）。文件已寫明（[GETTING_STARTED_PLAIN.md](GETTING_STARTED_PLAIN.md) 6.7）；要不要在 self-check 加一項真的簽章檢查待擁有者決定。
+- **加密端到端在真機上還沒完整走通**【待實測】：真機實測時碰到 `bad_signature`（key 綁的簽章公鑰與用戶端現在的不同），
+  換綁之後的 `e2e` 設定檔 `models()`／`chat()` 還沒驗（[HumanTestList.md](../HumanTestList.md)）。
+- **新手文件依真機實測補強**（2026-12-04）：[GETTING_STARTED_PLAIN.md](GETTING_STARTED_PLAIN.md) 新增第 0 節（舊版 vs 0.4.0a4 畫面對照、更新指令）、
+  5.8（舊版 worker 0 個模型）、6.7（`bad_signature`）、第 11 節（一台電腦自己測的順序）、第 12 節（思考型模型）。舊版畫面的描述是讀
+  `v0.4.0a3` tag 的 `page-connection.js`／`page-settings.js` 寫的，沒有開舊版的畫面截圖對照。
 
 ---
 

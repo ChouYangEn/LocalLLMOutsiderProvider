@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- 文件補強（真機實測照文件走不通的地方）：新手文件 `docs/GETTING_STARTED_PLAIN.md` 新增第 0 節（怎麼看版本、0.4.0a3 以前與 0.4.0a4
+  管理頁對照、三種安裝方式的更新指令）、5.8（舊版「上線的 worker 1 台」但 0 個模型）、6.7（`bad_signature`：簽章公鑰綁錯怎麼查、怎麼換綁）、
+  五串字長相對照、連結換了用戶端要改的地方一覽、第 11 節（一台電腦同時當閘道／解密端／用戶端的測試順序）、第 12 節（思考型模型：`max_tokens`
+  建議 8192 以上、空白回覆、明文 100 秒限制）；錯誤表補 `/v1/me` 對加密 key 的回應、`key_expired`。TUTORIAL、README、SDK、CLI 跟著補，
+  SDK.md 第 6 節被段落切斷的表格修好。程式沒有改。
+
 ## 0.4.0a4（預發布）
 
 - **GitHub 帳號改名**：文件的安裝連結、`pyproject.toml` 的 Homepage 與 authors、LICENSE 的署名改用新帳號名 `ChouYangEn`
