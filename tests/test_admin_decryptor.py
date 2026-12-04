@@ -136,6 +136,11 @@ def test_admin_page_uses_the_new_endpoints_and_name():
     settings = (static / "page-settings.js").read_text(encoding="utf-8")
     assert '"/tunnel/link-copied"' in conn and '"/decryptor"' in conn and "TERMS" in conn
     assert '"/decryptor"' in keys and "sigProblem" in keys
+    import re
+
     for text in (conn, keys, settings):  # people never see the old vague name
-        visible = [line for line in text.splitlines() if "Worker" in line or "worker 指紋" in line]
+        literals = re.findall(r'"([^"\n]*)"|`([^`]*)`', text)
+        shown = [re.sub(r"\$\{[^}]*\}", "", a or b) for a, b in literals]  # drop ${code}
+        visible = [t for t in shown if re.search(r"worker", t, re.I)
+                   and not re.fullmatch(r"(#/settings)?/workers(/.*)?|workers", t)]
         assert visible == [], visible
