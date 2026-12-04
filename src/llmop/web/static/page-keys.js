@@ -24,7 +24,8 @@ export function sigProblem(value) {
   if (!v) return null;
   if (v.startsWith("llmop_reg_")) return "這是註冊碼（給別台電腦的解密端報到用），不是簽章公鑰。請向用戶端要 llmop client prepare 印出的 public_key。";
   if (v.startsWith("sk-llop-") || v.startsWith("llmop_sk_")) return "這是 API key，不是簽章公鑰。請向用戶端要 llmop client prepare 印出的 public_key。";
-  if (v.length === 22) return `這看起來是${D}指紋（22 個字元），不是簽章公鑰（43 個字元）。`;
+  // 22 characters: the decryptor fingerprint and the signing key ID (sig_key_id) are both this long.
+  if (v.length === 22) return `這看起來是${D}指紋或簽章金鑰 ID（22 個字元），不是簽章公鑰（43 個字元）。請貼 llmop client prepare 印出的 public_key。`;
   if (!/^[A-Za-z0-9_-]{43}$/.test(v)) return "簽章公鑰是 43 個英數字（含 - 與 _）。請確認整串都貼上了、前後沒有空白或引號。";
   return null;
 }
