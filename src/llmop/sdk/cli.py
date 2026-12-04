@@ -168,7 +168,7 @@ def _run(cmd: str, args: argparse.Namespace) -> int:
             if send:
                 print("這一步會送出一個 1 token 的請求：最後一項「簽章請求」用這台電腦的簽章金鑰送一筆真的請求"
                       "（花極少額度），確認管理頁綁的簽章公鑰對得上。不想送就加 --no-send。", flush=True)
-            results = client.self_check(fix=args.fix, send=send)
+            results = client._self_check(fix=args.fix, send=send)
             for item, ok, note in results:
                 print(f"{_ok(ok)}  {item}{('　' + note) if note else ''}")
             return 0 if all(ok for _i, ok, _n in results) else 1

@@ -332,7 +332,7 @@ def test_self_check_signed_request_reports_bad_signature(tmp_path):
         quiet = client.self_check()
         assert all(ok for _i, ok, _n in quiet), quiet
         assert _signed_item(quiet) is None and len(posts) == 1
-        checks = client.self_check(send=True)
+        checks = client._self_check(fix=False, send=True)
     item, ok, note = _signed_item(checks)
     assert not ok
     assert "管理頁綁的簽章公鑰，跟這台電腦的簽章金鑰不同" in note
@@ -354,7 +354,7 @@ def test_self_check_signed_request_other_errors(tmp_path, status, code, kind):
     client, _posts, sig_id = _e2e_client(
         tmp_path, lambda r: httpx.Response(status, json={"error": {"code": code, "message": "m"}}))
     with client:
-        _item, ok, note = _signed_item(client.self_check(send=True))
+        _item, ok, note = _signed_item(client._self_check(fix=False, send=True))
     assert not ok and note.startswith(f"{kind}: {code}（") and sig_id not in note
     assert "簽章公鑰" not in note  # 不是簽章的問題，不要叫人去換綁
 
@@ -363,7 +363,7 @@ def test_self_check_signed_request_no_decryptor_online(tmp_path):
     client, posts, _ = _e2e_client(tmp_path, lambda r: httpx.Response(500))
     with client:
         client._pinned_models = lambda: []  # 已釘選的解密端都不在線
-        _item, ok, note = _signed_item(client.self_check(send=True))
+        _item, ok, note = _signed_item(client._self_check(fix=False, send=True))
     assert not ok and note.startswith("offline: model_unavailable")
     assert posts == []  # 沒有解密端就不送
 
@@ -380,9 +380,17 @@ def test_self_check_signed_request_empty_reply_passes(tmp_path, monkeypatch):
 
     monkeypatch.setattr(client, "chat", fake_chat)
     with client:
-        _item, ok, note = _signed_item(client.self_check(send=True))
+        _item, ok, note = _signed_item(client._self_check(fix=False, send=True))
     assert ok and "模型沒回字" in note
     assert seen["max_tokens"] == 1 and seen["transport"] == "e2e"
+
+
+def test_public_self_check_signature_is_unchanged():
+    """公開介面凍結：Client.self_check／AsyncClient.self_check 仍然只有 fix，維持唯讀。"""
+    import inspect
+
+    params = inspect.signature(Client.self_check).parameters
+    assert list(params) == ["self", "fix"] and params["fix"].default is False
 
 
 def test_self_check_send_ignored_for_plain(tmp_path):
@@ -392,17 +400,17 @@ def test_self_check_send_ignored_for_plain(tmp_path):
         return httpx.Response(200, json={"data": []})
 
     with _client(handler, tmp_path) as c:
-        assert _signed_item(c.self_check(send=True)) is None
+        assert _signed_item(c._self_check(fix=False, send=True)) is None
 
 
 def test_cli_self_check_sends_by_default_for_e2e_only(sdk_home, monkeypatch, capsys):
     calls = []
 
-    def fake_self_check(self, *, fix=False, send=False):
+    def fake_self_check(self, *, fix, send):
         calls.append(send)
         return [("x", True, "")]
 
-    monkeypatch.setattr(Client, "self_check", fake_self_check)
+    monkeypatch.setattr(Client, "_self_check", fake_self_check)
     monkeypatch.setattr(sdk_cli.getpass, "getpass", lambda prompt="": KEY)
     assert client_cli.main(["add-plain", "--api-link", LINK, "--profile", "p"]) == 0
     capsys.readouterr()

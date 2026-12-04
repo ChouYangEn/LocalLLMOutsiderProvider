@@ -170,7 +170,7 @@ async def test_self_check_catches_wrong_signing_key_binding(make_stack):
         assert all(ok for _i, ok, _n in quiet), quiet
         assert SIGNED_CHECK_ITEM not in [c[0] for c in quiet]
 
-        checks = await asyncio.to_thread(lambda: client.self_check(send=True))
+        checks = await asyncio.to_thread(lambda: client._self_check(fix=False, send=True))
         failed = [c for c in checks if not c[1]]
         assert [c[0] for c in failed] == [SIGNED_CHECK_ITEM], checks
         note = failed[0][2]
@@ -180,7 +180,7 @@ async def test_self_check_catches_wrong_signing_key_binding(make_stack):
         status, data = await stack.console.call("PATCH", f"/admin/api/keys/{rec['id']}",
                                                 {"sig_public_key": _mine_pub})
         assert status == 200, data
-        checks = await asyncio.to_thread(lambda: client.self_check(send=True))
+        checks = await asyncio.to_thread(lambda: client._self_check(fix=False, send=True))
         assert all(ok for _i, ok, _n in checks), checks
         assert SIGNED_CHECK_ITEM in [c[0] for c in checks]
 

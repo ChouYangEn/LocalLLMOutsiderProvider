@@ -630,13 +630,17 @@ class Client:
         return store.delete(self._profile)
 
     # -- 自我檢查 ----------------------------------------------------------
-    def self_check(self, *, fix: bool = False, send: bool = False) -> list[tuple[str, bool, str]]:
-        """回 [(項目, 通過?, 說明)]。fix=True 先把檔案權限重新收緊。
+    def self_check(self, *, fix: bool = False) -> list[tuple[str, bool, str]]:
+        """回 [(項目, 通過?, 說明)]。fix=True 先把檔案權限重新收緊。不送任何對話內容。
 
-        send=False（預設）：唯讀，不送任何對話內容，不花額度。
-        send=True：加密設定檔多一項「簽章請求」——用這台電腦真的簽章金鑰送一筆 max_tokens=1 的請求
-        （內容只有 "ping"，會花極少額度），抓得到「管理頁綁的簽章公鑰跟這台電腦的不同」；
-        唯讀的檢查抓不到，因為 /e2e/v1/models 不驗簽章。明文設定檔不受 send 影響。"""
+        （公開介面凍結，這裡維持唯讀。``llmop client self-check`` 對加密設定檔另外多送一筆
+        1 token 的簽章請求，見 ``_self_check(send=True)``。）"""
+        return self._self_check(fix=fix, send=False)
+
+    def _self_check(self, *, fix: bool, send: bool) -> list[tuple[str, bool, str]]:
+        """self_check 的本體。send=True 時加密設定檔多一項「簽章請求」：用這台電腦真的簽章金鑰
+        送一筆 max_tokens=1 的請求（內容只有 "ping"，會花極少額度），抓得到「管理頁綁的簽章公鑰
+        跟這台電腦的不同」；唯讀的檢查抓不到，因為 /e2e/v1/models 不驗簽章。明文設定檔不受 send 影響。"""
         p = self._profile
         results: list[tuple[str, bool, str]] = []
 
