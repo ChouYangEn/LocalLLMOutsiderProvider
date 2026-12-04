@@ -720,4 +720,4 @@ Cloudflare 大約 100 秒沒回應就會切斷。加密模式會自動改用輪�
 
 - **A**：讀 README 的「等級與用量」設定每個人的額度；在管理頁「連線」頁設定「API 連結自動更換」；讀 [docs/secure/DEPLOY.md](secure/DEPLOY.md) 學怎麼把解密端放在另一台電腦、怎麼換解密端金鑰。
 - **B**：讀 [docs/SDK.md](SDK.md)，在自己的程式裡用 `Client`（列模型、非同步版 `AsyncClient`、錯誤種類）。
-- **B**：用 ntu_easy_llm 把 LLOP 跟其他來源（本地、API 金鑰）放進同一份設定檔，還能設定備援。
+- **B**：用 ntu_easy_llm 把 llmop 跟其他來源（本地、API 金鑰）放進同一份設定檔，還能設定備援。
