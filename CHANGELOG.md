@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- SDK 錯誤分類：403 `key_disabled`（管理員暫停了 key）判成 `auth`（以前只看狀態碼，變成 `bad_request`）；
+  429 `tokens_limit_exceeded` 明確判成 `rate`（帶 `retry_after`）。沒有新增 `kind_hint`，公開介面不變。
+- SDK 的錯誤訊息不再叫人「重新 enroll」：改指向 `llmop client prepare` → 管理員建 key → `llmop client add`，
+  或 `llmop client add-plain`。
+- 文件：`docs/SDK.md` 第 4 節補上每把 key 限制的錯誤碼、明文與加密路徑的差別、`x-ratelimit-*` 標頭
+  （`SdkError` 只帶 `Retry-After`）；交接文件與待測清單更新到 v0.4 的流程。
+
 ## 0.4.0a2（預發布）
 
 - 每把 API key 可選的「可用模型」清單（`models`；空＝全部，預設）。管理頁 API 金鑰的編輯列與建立視窗（後端模型可點選加入）、
