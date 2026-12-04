@@ -690,7 +690,7 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
    - `錯誤（auth）：…`：key 不對、過期、被暫停或被撤銷。請 A 看那把 key 的狀態。
    - `錯誤（trust）：這把 API 金鑰還沒有登記簽章公鑰`，或其他簽章不對的 `錯誤（trust）`（出現在 `--test` 或之後的請求；代碼是 `bad_signature`）：A 建 key 時沒有貼你的 `public_key`，或貼的不是這台電腦這個設定檔的那一把。
      再打一次 `llmop client prepare --profile home` 印出公鑰，請 A 在那把 key 上對照、換綁。
-   - `test reply:` 後面是空白：會先思考的模型把 `--test` 很小的回答上限用光了，不算失敗；用步驟 B7 再問一次（`max_tokens` 給 4096 以上）。
+   - `test reply:` 印「連上了，但模型這次沒回出字」：會先思考的模型把 `--test` 的回答上限（256 個 token）用光了，不算失敗；用步驟 B7 再問一次（`max_tokens` 給 4096 以上）。
 
 ### 步驟 B6：自我檢查
 

@@ -46,6 +46,7 @@ HTTP_TIMEOUT_SECONDS = SYNC_WAIT_SECONDS + 30  # 閘道長輪詢最多 80 秒，
 ACCOUNT_TIMEOUT_SECONDS = 60.0
 POLL_BACKOFF = (0.5, 1.0, 2.0, 4.0, 5.0)
 POLL_MIN_INTERVAL = 0.5
+TEST_MAX_TOKENS = 256  # add_key(test=True) 的那一筆測試請求；思考型模型 16 會回空白
 E2E_PREFIX = "/e2e/v1"
 PLAIN_PREFIX = "/v1"
 _ANY_MODEL = ("", "any", "auto", "default")
@@ -685,8 +686,24 @@ class Client:
 
 
 def _require_new(name: str, home: str | Path | None, replace_existing: bool) -> None:
-    if store.exists(name, home=home) and not replace_existing:
-        raise SdkError("profile_exists", f"設定檔「{name}」已存在；換個名稱，或先 llmop client forget --profile {name}")
+    if not store.exists(name, home=home) or replace_existing:
+        return
+    try:
+        status = store.load(name, home=home).status
+    except SdkError:
+        status = ""
+    if status == "incomplete":
+        # 最常見：上一次 add 在核對指紋那一步失敗（worker 沒上線、指紋打錯），連結和 key 其實已經存好了。
+        # 補釘選就好；forget 會連簽章私鑰一起刪，之前交給管理員的公鑰就作廢了。
+        raise SdkError("profile_exists",
+                       f"設定檔「{name}」已存在，但還沒完成（還沒釘選 worker；通常是上一次 add 在核對指紋時失敗，"
+                       f"連結和 key 已經存好了）。等 worker 上線後補上釘選：llmop client pin --profile {name} "
+                       f"--fingerprint <指紋>。不要用 forget 重來：它會連簽章私鑰一起刪，"
+                       f"之前交給管理員的公鑰就作廢，要重新 prepare 並請管理員換綁")
+    raise SdkError("profile_exists",
+                   f"設定檔「{name}」已存在（狀態：{status or '讀不到'}；llmop client self-check --profile {name} 可檢查）。"
+                   f"要另建一個就換個名稱；真的要整個重來才 llmop client forget --profile {name}"
+                   f"（會連簽章私鑰一起刪）")
 
 
 def enroll(account_url: str, username: str, password: str, **_kw: Any) -> EnrollResult:
@@ -744,7 +761,9 @@ def add_key(api_link: str, api_key: str, *, profile: str = "default", worker_fin
             pinned = tuple(w.key_id for w in client.profile.pinned_workers)
         reply = None
         if test:
-            completion = client.chat({"messages": [{"role": "user", "content": "ping"}]}, max_tokens=16)
+            # 256，不是 16：思考型模型先把 token 花在思考上，太小會回空字串，看起來像失敗。
+            completion = client.chat({"messages": [{"role": "user", "content": "ping"}]},
+                                     max_tokens=TEST_MAX_TOKENS)
             reply = (((completion.get("choices") or [{}])[0].get("message") or {}).get("content")) or ""
         final = client.profile
         return EnrollResult(
