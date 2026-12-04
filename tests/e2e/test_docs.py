@@ -155,6 +155,16 @@ def test_root_readme_covers_the_v02_topics():
         "llmop tunnel rotate-api",
         "Start-Worker.bat", "Start-Client-Proxy.bat", "Rotate-API-Link.bat",
         "含私鑰",
-        "llmop-0.2.0-windows-x64-portable.zip",
+        "llmop-<版本>-windows-x64-portable.zip",
     ):
         assert needle in text, needle
+
+
+def test_root_readme_portable_zip_name_is_not_stale():
+    """免安裝版的檔名只能寫成 `<版本>` 或現在的版本，不能留著舊版號（以前一直寫 0.2.0）。"""
+    from llmop import __version__
+
+    names = re.findall(r"llmop-([^\s`/]+)-windows-x64-portable\.zip", ROOT_README.read_text(encoding="utf-8"))
+    assert names, "README 沒寫免安裝版的檔名"
+    stale = [n for n in names if n not in ("<版本>", __version__)]
+    assert not stale, stale

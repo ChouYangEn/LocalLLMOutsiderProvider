@@ -156,7 +156,7 @@ llmop client proxy             :: 在 127.0.0.1:8788 啟動 OpenAI 相容代理�
 | `llmop worker rotate-key` | 產生新 worker 金鑰 |
 | `llmop worker prune-keys` | 永久刪除舊 worker 私鑰 |
 | `llmop worker run` | 連到閘道並開始服務 |
-| `llmop client keygen` | 建立用戶端簽章金鑰 |
+| `llmop client keygen` | 建立用戶端簽章金鑰（v0.2 單一設定檔；SDK 設定檔用 `llmop client prepare`） |
 | `llmop client proxy` | 本機 OpenAI 相容加密代理 |
 | `llmop client chat` | 送一筆請求並印出回覆 |
 | `llmop client models` | 列出已釘選 worker 的模型 |
@@ -412,7 +412,7 @@ llmop worker prune-keys --yes
 
 | 子指令 | 用途與注意 |
 |---|---|
-| `keygen` | 建立簽章金鑰（已存在就沿用），印出 `public_key` 與 `sig_key_id`。把 `public_key` 交給管理員，貼到管理頁該 API 金鑰的「簽章公鑰」欄位，並用 `sig_key_id` 核對。 |
+| `keygen` | （v0.2 單一設定檔＋代理用；SDK 設定檔改用 `prepare`，見 [SDK.md](SDK.md)）建立簽章金鑰（已存在就沿用），印出 `public_key` 與 `sig_key_id`。把 `public_key` 交給管理員，貼到管理頁該 API 金鑰的「簽章公鑰」欄位，並用 `sig_key_id` 核對。 |
 | `proxy` | 在 `127.0.0.1`（預設埠 `8788`，可由 `config.json` 的 `proxy_port` 改）啟動本機 OpenAI 相容代理；其他程式把 `base_url` 指到 `http://127.0.0.1:8788` 即可。 |
 | `chat --model NAME [--max-tokens N] PROMPT` | 送出一筆請求並印出回覆。`--model` 必填；`--max-tokens` 預設取 `config.json` 的 `default_max_tokens`（1024）。 |
 | `models` | 列出已釘選 worker 提供的模型（`模型<TAB>key_id`）；沒有在線 worker 時以代碼 1 結束。 |

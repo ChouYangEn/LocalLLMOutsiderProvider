@@ -15,6 +15,7 @@ from llmop import crypto, paths
 from llmop.client import cli as client_cli
 from llmop.protocol import b64u_decode, b64u_encode
 from llmop.sdk import AsyncClient, Client, SdkError, add_plain, list_profiles, set_link
+from llmop.sdk import add_key as sdk_add_key
 from llmop.sdk import cli as sdk_cli
 from llmop.sdk import profiles as store
 from llmop.sdk.errors import KIND_HINTS, kind_for
@@ -200,6 +201,60 @@ def test_profile_names_and_urls(tmp_path):
     with pytest.raises(SdkError) as exc:
         add_plain(LINK, KEY, profile="p", home=tmp_path)
     assert exc.value.code == "profile_exists"
+
+
+def test_profile_exists_message_depends_on_status(tmp_path):
+    # 已完成的設定檔：建議換名稱或 forget（並提醒會刪簽章私鑰）
+    add_plain(LINK, KEY, profile="done", home=tmp_path)
+    with pytest.raises(SdkError) as exc:
+        add_plain(LINK, KEY, profile="done", home=tmp_path)
+    assert exc.value.code == "profile_exists"
+    assert "換個名稱" in exc.value.message and "llmop client forget --profile done" in exc.value.message
+    assert "pin" not in exc.value.message
+
+    # 上一次 add 在核對指紋時失敗：設定檔已存下但 incomplete → 建議 pin，不建議 forget 重來
+    prof = store.new_profile("half", home=tmp_path, api_link=LINK, api_key=KEY, encryption="required",
+                             status="incomplete", transport="auto")
+    store.save(prof)
+    from llmop.sdk import keys as keyfile
+    keyfile.ensure(prof.signing_key_path)
+    with pytest.raises(SdkError) as exc:
+        sdk_add_key(LINK, KEY, profile="half", worker_fingerprint="f" * 22, home=tmp_path)
+    msg = exc.value.message
+    assert exc.value.code == "profile_exists"
+    assert "llmop client pin --profile half --fingerprint" in msg
+    assert "簽章私鑰" in msg and "不要用 forget" in msg
+    assert prof.signing_key_path.exists()  # 只是報錯，什麼都沒刪
+    # 訊息裡的指令真的存在
+    assert "pin" in sdk_cli.COMMANDS and "forget" in sdk_cli.COMMANDS
+
+
+def test_add_key_test_request_uses_enough_tokens(tmp_path):
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/chat/completions"):
+            seen["body"] = json.loads(request.content)
+            return httpx.Response(200, json=CHAT_OK)
+        return httpx.Response(404, json={"error": {"message": "m", "type": "x", "code": "not_found"}})
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    result = sdk_add_key(LINK, KEY, profile="t", encryption="optional", test=True, home=tmp_path, http=http)
+    assert result.test_reply == "hi"
+    assert seen["body"]["max_tokens"] >= 256  # 16 讓思考型模型回空白
+
+
+def test_cli_add_empty_test_reply_is_not_failure(sdk_home, monkeypatch, capsys):
+    from llmop.sdk.client import EnrollResult
+    monkeypatch.setattr(sdk_cli.getpass, "getpass", lambda prompt="": KEY)
+    monkeypatch.setattr(sdk_cli, "add_key", lambda *a, **kw: EnrollResult(
+        profile="t", transport="plain", status="ready", key_record_id="", key_display="sk-llop-…xxxx",
+        sig_key_id="", signing_key_created=False, pinned=(), api_link_display="https://api.example.test/…",
+        test_reply=""))
+    assert client_cli.main(["add", "--api-link", LINK, "--encryption", "optional", "--test",
+                            "--profile", "t"]) == 0
+    out = capsys.readouterr().out
+    assert "連上了，但模型這次沒回出字" in out and "不是錯誤" in out
 
 
 def test_profile_round_trip_and_permissions(tmp_path):

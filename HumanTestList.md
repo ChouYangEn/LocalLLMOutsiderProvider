@@ -11,6 +11,7 @@
 - [ ] 2026-11-23 · `llmop audit` 在真的通道上 · 有模型的那台跑 `llmop audit exposure --public --with-key` 與 `llmop audit canary --scan serve.log` · 最後一行都是 `OK`；測試 key 都已撤銷、serve.log 刪掉
 - [ ] 2026-11-23 · `llmop serve` 啟動畫面只印遮罩版 API 連結（0.3.0a4）· 有模型的那台 `llmop serve --tunnel 2>&1 | Tee-Object serve.log`，等 API 通道出現網址；另一個視窗 `llmop tunnel show-api`，把主機名後面那段秘密路徑在 serve.log 裡搜尋（`Select-String -SimpleMatch`）· 畫面上 API link 是 `https://<主機>/xxx…/v1`、下一行 `Full link : llmop tunnel show-api`、沒有本機 `/v1` 那行；秘密路徑在 serve.log 找不到；測完刪 serve.log
 - [ ] 2026-11-23 · 新手教學能照著走完 · 找一台新電腦，照 docs/TUTORIAL.md 從頭走一遍（A 段免安裝版與 Python 版各一次、B 段明文與加密各一次），記下畫面跟教學寫的不一樣的地方 · 每一步「會看到什麼」都對得上；對不上的記下實際畫面（遮掉 key、密碼、秘密路徑）交回改教學；特別看 A8 啟動畫面各行出現的順序、A5 winget 第一次問條款的樣子
+- [ ] 2026-12-04 · `add` 指紋失敗後照新訊息補救、`--test` 接思考型模型 · worker 先不開，用戶端 `llmop client add --profile home --api-link <API 連結> --fingerprint <指紋> --test`（會失敗）→ 再跑一次同一行，看訊息 → 開 worker 後照訊息跑 `llmop client pin --profile home --fingerprint <指紋>` → `llmop client self-check --profile home`；模型換成會先思考的（例如 qwen3 系列）再 `add --test` 一次 · 第二次 `add` 的訊息叫你用 `pin`、說不要 `forget`；pin 後 self-check 全 PASS、`signing_key.json` 還在；思考型模型時 `test reply:` 是模型回的字，或印「連上了，但模型這次沒回出字」，不是錯誤
 
 ## 測過了
 

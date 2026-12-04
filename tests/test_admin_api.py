@@ -183,8 +183,10 @@ def test_encrypted_key_needs_signing_key(stack):
         if hasattr(crypto, "generate_signing_key") else None
     if pub is None:
         pytest.skip("no signing key helper")
-    err(c.post(API + "/keys", json={"name": "e", "sig_public_key": "abc"}, headers=h),
-        400, "invalid_field")
+    e = err(c.post(API + "/keys", json={"name": "e", "sig_public_key": "abc"}, headers=h),
+            400, "invalid_field")
+    # 指向 v0.4 的指令（prepare），不是 v0.2 的 keygen
+    assert "llmop client prepare" in e["message"] and "keygen" not in e["message"]
     r = c.post(API + "/keys", json={"name": "e", "encryption": "required", "sig_public_key": pub},
                headers=h)
     k = r.json()["key"]

@@ -121,7 +121,10 @@ def _run(cmd: str, args: argparse.Namespace) -> int:
             print(f"Worker fingerprint matches; pinned: {', '.join(result.pinned)}")
         print(f"transport: {result.transport}  status: {result.status}  API link: {result.api_link_display}")
         if result.test_reply is not None:
-            print(f"test reply: {result.test_reply}")
+            if result.test_reply.strip():
+                print(f"test reply: {result.test_reply}")
+            else:  # 連上了、伺服器也回了，只是沒有字：思考型模型把 token 都花在思考上，不是錯誤
+                print("test reply: (empty) 連上了，但模型這次沒回出字（思考型模型常見，不是錯誤）")
         return 0
 
     if cmd == "add-plain":

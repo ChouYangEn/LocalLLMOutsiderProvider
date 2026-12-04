@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- SDK：`llmop client add` 遇到 `profile_exists` 時依設定檔狀態給補救。設定檔是 incomplete（上一次 `add` 在核對指紋時失敗，
+  連結和 key 已存下）時，建議 `llmop client pin --profile <名稱> --fingerprint <指紋>`，並提醒 `forget` 會連簽章私鑰一起刪、
+  之前交給管理員的公鑰會作廢；已完成的設定檔才建議換名稱或 `forget`。以前一律叫人 `forget`。
+- SDK：`llmop client add --test` 的測試請求回答上限從 16 改成 256（思考型模型 16 會回空白）；回覆空白時印
+  「連上了，但模型這次沒回出字（思考型模型常見，不是錯誤）」，不判失敗。
+- 管理頁／admin API 貼錯簽章公鑰、`llmop create-key --encryption required` 沒給 `--sig-key` 時，錯誤訊息改指
+  `llmop client prepare`（以前叫人跑 v0.2 的 `keygen`）。README／CLI.md 把 `keygen` 標成 v0.2 舊用法。
+- 文件：README 的免安裝版檔名改成 `llmop-<版本>-windows-x64-portable.zip`（以前寫 0.2.0），測試改成防止再留舊版號；
+  `docs/secure/DEPLOY.md` 檔頭標明是 v0.2 的過時流程、指向人話總覽與教學，「重新發出註冊碼」旁加註 v0.4 的實際做法；
+  `docs/TUTORIAL.md` 的示意網址改成 `api.example.test/<secret-path>`；`docs/HANDOFF.md` 新增「已知缺口」
+  （`create-key` 不能設到期、註冊碼沒有重新發出的入口）。
 - 文件：新增 `docs/GETTING_STARTED_PLAIN.md`（先看這份）——用人話說明角色（管理員／worker／用戶端／模型後端）、
   名詞對照（API 連結、API key、註冊碼、worker 指紋、簽章公鑰；註冊碼≠指紋≠簽章公鑰）、明文與加密怎麼選、
   管理員／worker／用戶端三篇的完整步驟、worker 設定檔怎麼把後端改成 LM Studio、逐步勾選清單、常見錯誤對照表、

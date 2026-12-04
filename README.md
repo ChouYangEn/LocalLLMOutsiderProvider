@@ -50,7 +50,7 @@
 不需要先裝 Python。
 
 1. 準備好 LLM：Ollama（`ollama pull qwen3.5:9b`）或 LM Studio（載入模型、開啟本機伺服器）。
-2. 下載 `llmop-0.2.0-windows-x64-portable.zip`（或更新的版本），解壓縮到任意資料夾。
+2. 從 GitHub Release 下載最新版的 `llmop-<版本>-windows-x64-portable.zip`（例如 `llmop-0.4.0a3-windows-x64-portable.zip`），解壓縮到任意資料夾。
 3. 雙擊 `Start.bat`。第一次會問：用哪一種 LLM 伺服器、模型名稱、管理頁密碼，然後建立 `config.yaml`，打開管理頁。
 4. 在管理頁 `http://127.0.0.1:8781/` 登入，建立 API key；要對外時打開「通道」開關（沒有 cloudflared 的話，
    `Start-With-Tunnel.bat` 會問要不要用 winget 安裝）。
@@ -241,7 +241,7 @@ API 連結換了會回 `link_changed`（「API 連結已更換，請向服務提
 | `llmop tunnel show-api` / `llmop tunnel rotate-api` | 看、更換 API 連結 |
 | `llmop audit exposure` / `llmop audit canary` | 對外公開前的自我檢查：該擋的都擋住、對話內容沒有進資料或紀錄（[docs/CLI.md](docs/CLI.md)） |
 | `llmop worker init` / `llmop worker run` | 加密模式的 worker |
-| `llmop client keygen` / `llmop client proxy` | 加密模式的用戶端外掛（單一設定檔） |
+| `llmop client keygen` / `llmop client proxy` | v0.2 的舊用戶端（單一設定檔＋本機代理）；新的設定檔用下一列的 `prepare` |
 | `llmop client prepare` / `add` / `add-plain` / `profiles` / `set-link` / `pin` / `self-check` / `forget` | SDK 的設定檔（[docs/SDK.md](docs/SDK.md)） |
 
 全域選項 `-c PATH` 指定設定檔（預設 `$LLMOP_CONFIG` 或 `config.yaml`）。範例設定見 [config.example.yaml](config.example.yaml)。

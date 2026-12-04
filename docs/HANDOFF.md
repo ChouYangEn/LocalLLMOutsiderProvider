@@ -35,6 +35,15 @@ Docker：CI 的 `docker` job 會驗證 compose 檔、建映像並做冒煙測試
 **發布**：版本號在 `src/llmop/__init__.py`；文件裡的安裝連結指向同一版。發布＝從 `master-init` 推 tag `v<版本>`（例如
 `v0.4.0a3`），CI 會建 wheel／免安裝版並發成預發布。0.4.0a1、0.4.0a2、0.4.0a3 都已於 2026-12-04 發成預發布（tag 各自指在發版那個 commit）。`master-init` 上之後的改動記在 CHANGELOG 的「Unreleased」，下一版再發。0.4.0a3 之後 CI 的 docker job 會重試下載 cloudflared。
 
+### 已知缺口（v0.4，尚未實作）
+
+功能缺口，不是錯誤；文件已照「現在沒有」寫，要做時另開工作。
+
+- **`llmop create-key` 不能設到期時間**：命令列沒有到期的選項；只有管理頁與 admin API（`expires_at`）能設。
+  要做的話是在 `create-key`／`set-key` 加選項，並同步 [CLI.md](CLI.md)。
+- **註冊碼過期沒有「重新發出」入口**：資料層已有 `Store.reissue_reg_token()`，但管理頁與 admin API 都沒接上。
+  現在的做法是撤銷那台還在「等待註冊」的 worker，再新增一台拿新的註冊碼（[GETTING_STARTED_PLAIN.md](GETTING_STARTED_PLAIN.md) 5.4）。
+
 ---
 
 以下是較早版本的歷史紀錄。

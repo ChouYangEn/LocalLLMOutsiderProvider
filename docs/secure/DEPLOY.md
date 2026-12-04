@@ -1,5 +1,9 @@
 # 部署（加密模式）
 
+> ⚠ **本文是 v0.2 的流程，已過時。** 帳號網站、兩個通道、`8780`、`llmop client keygen`、GUEST key 這些在 v0.4 都已經不是這樣了。
+> v0.4 請看 [docs/GETTING_STARTED_PLAIN.md](../GETTING_STARTED_PLAIN.md)（人話總覽）與 [docs/TUTORIAL.md](../TUTORIAL.md)。
+> 本文保留作為歷史參考，內文沒有更新。
+
 本文件一步步說明怎麼把加密模式的三個角色跑起來，以及每一步要確認什麼。系統的樣子與安全邊界見 [README](README.md)，
 線路格式見 [PROTOCOL.md](PROTOCOL.md)，密碼設計見 [SECURITY.md](SECURITY.md)。直連（明文）、帳號、等級與通道的設定見
 [專案 README](../../README.md)。
@@ -108,6 +112,7 @@ llmop tunnel rotate-api --grace 600               # 舊連結再通 10 分鐘
 在伺服器開 `http://127.0.0.1:8781/ui/admin`，在「Worker 與註冊碼」輸入名稱並建立。
 畫面會顯示一個 `llmop_reg_…` 註冊碼：**只顯示這一次**、**只能用一次**、**1 小時後過期**。用安全的管道交給 worker 的管理者。
 註冊碼遺失或過期，在該 worker 的列上重新發出即可（舊的隨之失效）。
+（**v0.4 沒有這個按鈕**：撤銷那台還在「等待註冊」的 worker，再新增一台，拿新的註冊碼；見 [GETTING_STARTED_PLAIN.md](../GETTING_STARTED_PLAIN.md) 5.4。）
 
 ### 3.3 在 worker 機器初始化
 
@@ -172,6 +177,7 @@ llmop worker run
 worker 用 `state.json` 裡的權杖重新連線。斷線時會以指數退避（最長 60 秒）自動重連；後端的模型清單每 60 秒更新一次。
 閘道拒絕它的憑證時（例如 worker 在本機控制台被撤銷），worker 會印出原因並停止，不會一直重試。
 如果 `state.json` 遺失，請管理員重新發出註冊碼，刪掉 `state.json` 後以新的 `--reg-token` 再註冊一次。
+（**v0.4 沒有「重新發出」**：管理員撤銷這台 worker，再新增一台拿新的註冊碼。）
 
 撤銷 worker：本機控制台該列的「撤銷」。閘道立刻切斷它的連線，之後再也連不進來。
 
