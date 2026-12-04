@@ -38,9 +38,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 ARG TARGETARCH
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tzdata ca-certificates curl \
- && curl -fsSL -o /usr/local/bin/cloudflared \
+ && curl -fsSL --retry 6 --retry-all-errors --retry-delay 5 --connect-timeout 20 \
+      -o /usr/local/bin/cloudflared \
       "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-${TARGETARCH:-amd64}" \
  && chmod 0755 /usr/local/bin/cloudflared \
+ && /usr/local/bin/cloudflared --version \
  && apt-get purge -y curl && apt-get autoremove -y \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --system --gid 10001 llmop \
