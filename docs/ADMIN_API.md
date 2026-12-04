@@ -118,12 +118,17 @@ Query: `probe=0` skips asking the backend (faster; `backend.ok` is then `null`).
              "last_error": null, "started_at": 1764780001.0, "ready_at": 1764780005.0, "restarts": 0,
              "rotation": {"interval_seconds": 0, "grace_seconds": 600, "enabled": false,
                           "next_rotation_at": null, "created_at": 1764780000.0,
-                          "old_link_valid_until": null, "now": 1764790000.0}},
+                          "old_link_valid_until": null, "now": 1764790000.0},
+             "link": {"changed_at": null, "previous_host": null, "host_changed": false,
+                      "copied": true, "needs_resend": false}},
   "backend": {"type": "ollama", "base_url": "http://127.0.0.1:11434", "model": "qwen3.5:9b",
-              "backends": 1, "ok": true, "models": ["qwen3.5:9b"], "error": null},
+              "backends": 1, "ok": true, "models": ["qwen3.5:9b"],
+              "contexts": {"qwen3.5:9b": 32768}, "error": null},
   "queue": {"slots": 1, "running": 0, "waiting": 0},
   "encrypted_mode": {"available": true, "workers_online": 1},
-  "config": {"path": "/home/me/llmop/config.yaml", "reload_error": null, "warnings": []}
+  "decryptor": {"...": "see GET /admin/api/decryptor"},
+  "config": {"path": "/home/me/llmop/config.yaml", "reload_error": null, "warnings": [],
+             "restart_needed": []}
 }
 ```
 
@@ -138,6 +143,17 @@ Query: `probe=0` skips asking the backend (faster; `backend.ok` is then `null`).
   `next_rotation_at` (`null` when off), `created_at` (when the current path was made),
   `old_link_valid_until` (`null` unless the previous path still works), `now`.
 - The full public link contains the secret path (`<gate>`); show it only on demand.
+- `tunnel.link` (only while the tunnel is `ready`): has the public link changed since the
+  admin last copied it (`POST /admin/api/tunnel/link-copied`)? `needs_resend` = a link
+  was copied before and the current one differs (new quick-tunnel host, rotation);
+  `host_changed` tells which; `previous_host` and `changed_at` describe the last change.
+  Only a sha256 of the link is stored (kv `api_link_seen` / `api_link_shared`).
+- `backend.contexts`: `{model: context_length}` as `/v1/models` reports it (LM Studio:
+  the context the model is loaded with); `null` without a probe.
+- `config.restart_needed`: settings that only take effect at start (`listeners.local`,
+  `listeners.public`, `server.data_dir`) whose value in the file differs from what runs:
+  `[{"setting", "running", "configured"}]`.
+- `encrypted_mode` is kept for older pages; `decryptor` has the details.
 
 ### POST /admin/api/tunnel
 
@@ -154,6 +170,12 @@ Request (both optional) `{"change_host": false, "grace_seconds": 600}`.
 ```json
 {"rotated": true, "host_changed": false, "old_link_valid_until": 1764790600.0, "tunnel": {"...": "..."}}
 ```
+
+### POST /admin/api/tunnel/link-copied
+
+Request `{}`. The admin copied the public link (to give it to users); from now on
+`status.tunnel.link.needs_resend` says when it changes. Response `{"tunnel": {...}}`.
+`409 no_public_link` while the tunnel is not ready.
 
 ### PUT /admin/api/tunnel/rotation
 
@@ -355,7 +377,8 @@ Query `limit` (1–500, default 50), `key_id` (optional). Response `{"events": [
   "tunnel": {"mode": "quick", "enabled_at_start": false, "public_url": "", "cloudflared": "cloudflared", "has_token": false},
   "listeners": {"local": 8781, "public": 8782},
   "backend_types": ["ollama", "openai", "lmstudio", "..."],
-  "config_path": "/home/me/llmop/config.yaml"
+  "config_path": "/home/me/llmop/config.yaml",
+  "decryptor_config_path": "/home/me/.llmop/worker/config.json"
 }
 ```
 
@@ -400,9 +423,52 @@ Request `{"model": "qwen3.5:9b"}`. Asks the backend to load the model (where it 
 it). Response is the backend's result object. Errors: `400 invalid_field` (missing or bad `model`), `409 no_backend`,
 `502 backend_error`.
 
-## Workers (encrypted mode)
+## Decryptor (encrypted mode)
 
-### Worker object
+The decryptor (formerly "worker") holds the decryption key: it decrypts requests of
+`encryption: required` keys, calls the model and encrypts the answer. On the same computer it
+is built into `llmop serve` (`roles` has `decryptor`, old spelling `worker`). The API paths
+below keep the old word `workers`.
+
+### GET /admin/api/decryptor
+
+```json
+{"decryptor": {
+  "name": "decryptor", "name_zh": "解密端", "available": true,
+  "built_in": {"enabled": true, "running": true, "state": "running", "problem": null, "console": null,
+               "backend_source": "gateway",
+               "backends": [{"kind": "openai", "base_url": "http://127.0.0.1:1234"}],
+               "config_path": "/home/me/.llmop/worker/config.json",
+               "key_id": "AbCdEf0123456789xyzABC", "public_key": "base64url...",
+               "worker_id": "w_...", "started_at": 1764780001.0, "restarts": 0},
+  "online": [{"worker_id": "w_...", "name": "this computer", "models": ["example-model"],
+              "key_ids": ["AbCdEf0123456789xyzABC"], "local": true, "built_in": true}],
+  "encrypted_keys": 1,
+  "gateway_backends": [{"kind": "openai", "base_url": "http://127.0.0.1:1234"}],
+  "problems": []}}
+```
+
+- `built_in.state`: `off`, `starting`, `running`, `no_keys`, `bad_config`, `no_secure`,
+  `no_gateway`. `backend_source`: `gateway` (config.json says `"backends": "gateway"`),
+  `gateway_default` (the untouched old default, following config.yaml), `own`.
+  `key_id` is the fingerprint users pin.
+- `problems[]`: `{"level": "crit"|"warn", "code", "title", "detail", "console", "action"}`;
+  codes `no_secure`, `built_in_no_keys`, `built_in_bad_config`, `built_in_no_gateway`,
+  `no_decryptor`, `zero_models`, `model_missing`, `backend_differs`, `backend_skipped`;
+  `action` is a button for `POST /admin/api/decryptor` (or `null`). `title`/`detail` are
+  Chinese (the page), `console` English (the same line `llmop serve` prints).
+
+### POST /admin/api/decryptor
+
+Request `{"action": "enable" | "disable" | "follow_gateway" | "restart"}`.
+`enable` creates the decryptor keys and a config.json that follows config.yaml (when
+missing) and adds `decryptor` to `roles`; `disable` removes it from `roles`;
+`follow_gateway` sets the config.json backends to `"gateway"`; `restart` restarts the
+built-in decryptor. The node applies it at once. Response `{"decryptor": {...}}`.
+Errors: `400 invalid_field`, `409 secure_missing`, `409 no_node` (restart without
+`llmop serve`), `409 no_config_file`, `400 invalid_config`.
+
+### Worker object (decryptors on other computers)
 
 ```json
 {"id": "w_...", "name": "gpu box", "created_at": 1764700000.0, "last_seen_at": 1764789000.0,
@@ -411,7 +477,7 @@ it). Response is the backend's result object. Errors: `400 invalid_field` (missi
  "keys": [{"key_id": "AbCdEf0123456789xyzABC", "public_key": "base64url..."}]}
 ```
 
-`keys[].key_id` is the worker fingerprint users pin (`llmop client add --fingerprint`).
+`keys[].key_id` is the decryptor fingerprint users pin (`llmop client add --fingerprint`).
 
 - `GET /admin/api/workers` → `{"available": true, "workers": [Worker, ...]}`
 - `POST /admin/api/workers` with `{"name": "gpu box"}` → `201`

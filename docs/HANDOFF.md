@@ -29,6 +29,14 @@ tunnel: {enabled: false, mode: quick}
 
 **模型模式**（業主尚未決定要不要保留強制單一模型，兩種都支援，由 `model` 切換）：見 [ADMIN_API.md](ADMIN_API.md)「Model allowlist」。
 
+**解密端（decryptor，原名 worker；Unreleased）**：加密 key 靠它解密。名稱集中在 `src/llmop/terms.py`（管理頁 `core.js` 的 `TERMS`，
+有測試對齊）；`llmop worker …`、`roles: [worker]`、`/worker/ws`、`$LLMOP_HOME/worker/`、admin API `/workers` 都保留相容。
+同一台電腦時內建在 `llmop serve`（`src/llmop/decryptor.py` 的 `DecryptorControl`：`config.yaml`、它的 `config.json`、金鑰改了就自動重啟它），
+`llmop init` 預設開好；它的 `config.json` 可寫 `"backends": "gateway"`＝沿用 `config.yaml` 的後端。問題（0 個模型、後端不同、
+有加密 key 沒解密端、`model` 對不上）由 `decryptor.diagnose` 產生，同一份給啟動畫面與管理頁（`GET /admin/api/status` 的 `decryptor`）。
+設計與取捨：[design/20261204-decryptor-config-and-ui.md](design/20261204-decryptor-config-and-ui.md)。
+`/v1/models` 對 LM Studio 帶目前載入的 `context_length`（`backends/lmstudio.py`）。
+
 **未在 CI 驗證的**：真正的 cloudflared 與 LM Studio（業主手動驗過）；真的模型、真的通道上的端對端流程。
 Docker：CI 的 `docker` job 會驗證 compose 檔、建映像並做冒煙測試（`--version`、預設密碼時 `serve` 拒絕啟動），但沒有在容器裡真的跑過服務；建映像時要從 GitHub 下載 cloudflared，偶爾因對方 502 失敗，重跑即可。
 
@@ -42,7 +50,14 @@ Docker：CI 的 `docker` job 會驗證 compose 檔、建映像並做冒煙測試
 - **`llmop create-key` 不能設到期時間**：命令列沒有到期的選項；只有管理頁與 admin API（`expires_at`）能設。
   要做的話是在 `create-key`／`set-key` 加選項，並同步 [CLI.md](CLI.md)。
 - **註冊碼過期沒有「重新發出」入口**：資料層已有 `Store.reissue_reg_token()`，但管理頁與 admin API 都沒接上。
-  現在的做法是撤銷那台還在「等待註冊」的 worker，再新增一台拿新的註冊碼（[GETTING_STARTED_PLAIN.md](GETTING_STARTED_PLAIN.md) 5.4）。
+  現在的做法是撤銷那台還在「等待註冊」的解密端，再新增一台拿新的註冊碼（[GETTING_STARTED_PLAIN.md](GETTING_STARTED_PLAIN.md) 5.4）。
+- **`/e2e/v1/models` 沒有 `context_length`**：閘道只知道自己後端的 context，不一定是解密端那台的；要正確得讓解密端在 `models`
+  訊框回報（協定擴充，待擁有者決定，見設計文件第 8 節）。
+- **一鍵重開整個 `llmop serve`**：沒有（主控台視窗從網頁重新執行自己在 Windows 不可靠）；改成只剩連接埠與資料夾需要重開，
+  管理頁的 `restart_needed` 會提醒。
+- **別台電腦的解密端設定不能在管理頁改**（檔案在那台電腦）；用 `llmop decryptor init --backend-type … --gateway-url …`。
+- **舊文件的名詞**：`docs/secure/DEPLOY.md`、`PROTOCOL.md`、`SECURITY.md` 與歷史交辦單仍用 worker（協定用語）；安全邊界段落已改。
+- **LM Studio 原生 API 的欄位**（`/api/v1/models` 的 `loaded_instances[].config.context_length`）只用假伺服器測過，待真機確認。
 
 ---
 

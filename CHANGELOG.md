@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- **worker 改名為「解密端（decryptor）」**（使用者看得到的一切：CLI、啟動畫面、管理頁、錯誤訊息、文件）。名稱集中在
+  `src/llmop/terms.py`。相容：`llmop worker …` 仍可用（多印一行已改名）、`roles` 的 `worker` 與 `decryptor` 都收、
+  `serve --worker` 仍可用（新名 `--decryptor`）、協定與 `/worker/ws`、資料夾 `$LLMOP_HOME/worker/`、admin API 的 `/workers` 不變。
+  **退回舊版時**：舊版看不懂 `roles` 裡的 `decryptor` 與解密端 `config.json` 的 `"backends": "gateway"`，要改回 `worker` 與後端陣列。
+- **同一台電腦的解密端預設內建**：`llmop init`（有 `[secure]` 時）把 `roles` 設成 `[gateway, decryptor]`、建好金鑰並印出指紋，
+  加密 key 不用另外開程式、不用註冊碼（`--no-decryptor` 可不要）。舊安裝在管理頁「連線 → 解密端」一鍵開啟。
+- **設定對齊**：解密端 `config.json` 的 `backends` 可以寫 `"gateway"`＝沿用 `config.yaml` 的後端（LM Studio／vLLM／llama.cpp
+  對應 `openai`，仍只准本機迴圈位址）；`llmop decryptor init` 找得到 `config.yaml` 就這樣寫，另有 `--backend-type`、`--backend-url`、
+  `--gateway-url`、`--follow-gateway`（別台電腦不用開記事本）。舊版 init 寫死、沒人改過的 Ollama 預設在 `config.yaml` 指到別處時
+  自動沿用。
+- **內建解密端自動重新載入**：`config.yaml`（後端、`roles`）、它的 `config.json` 或金鑰改了就重啟它，不必重開 `llmop serve`。
+- **大聲警告**：解密端公布 0 個模型、跟閘道接不同的模型軟體、有「必須加密」的 key 卻沒有解密端上線、`config.yaml` 的 `model`
+  不在解密端的模型裡——啟動視窗印 WARNING，管理頁紅字並附一鍵修正。獨立的 `llmop decryptor run` 公布 0 個模型時也印 WARNING。
+- **管理頁**：「連線」頁新增解密端卡（開關、在線與模型、指紋複製、後端來源、設定檔位置、一鍵修正）、對外網址複製後
+  網址一換就紅字提醒（快速通道每次重開會換主機名稱）、要重開才生效的設定（連接埠、資料夾）提醒、設定檔卡、模型旁顯示 context；
+  建「必須加密」的 key 時說明簽章公鑰從哪來、貼錯當場說貼成什麼、沒有解密端上線先警告；「設定 › Workers」改名「解密端」。
+  admin API：`GET/POST /admin/api/decryptor`、`POST /admin/api/tunnel/link-copied`、`status` 多 `decryptor`、`tunnel.link`、
+  `backend.contexts`、`config.restart_needed`，`settings` 多 `decryptor_config_path`（[docs/ADMIN_API.md](docs/ADMIN_API.md)）。
+- **`/v1/models` 帶 LM Studio 目前載入的 `context_length`**（問 LM Studio 原生的 `/api/v1/models`，退回 `/api/v0/models`；
+  只填載入的長度、逾時 2 秒、失敗不影響列模型、快取 30 秒）。加密入口的模型清單還沒有（要擴充協定，待決定）。
+- 啟動畫面：快速通道拿到網址時說明主機名稱每次會換、秘密路徑不變；指紋那行改成 `Fingerprint:`。
+- 文件：設計說明 `docs/design/20261204-decryptor-config-and-ui.md`；新手文件第 5 節改寫（同機通常什麼都不用做、0 個模型怎麼修、
+  別台電腦一行設定、設定去哪改要不要重開）；TUTORIAL A7、CLI、README、SDK、HANDOFF、ADMIN_API 跟著改；`docs/secure/*` 加名詞說明。
+- 測試：全部測試的 `LLMOP_HOME` 改指到暫存資料夾，不會碰到真的 `~/.llmop`。
+
 - SDK：`llmop client add` 遇到 `profile_exists` 時依設定檔狀態給補救。設定檔是 incomplete（上一次 `add` 在核對指紋時失敗，
   連結和 key 已存下）時，建議 `llmop client pin --profile <名稱> --fingerprint <指紋>`，並提醒 `forget` 會連簽章私鑰一起刪、
   之前交給管理員的公鑰會作廢；已完成的設定檔才建議換名稱或 `forget`。以前一律叫人 `forget`。
