@@ -44,5 +44,8 @@
    "status": "pass", "last_run": "2026-12-04", "last_result": "6 passed (Windows 10, Python 3.11)"},
   {"id": "decryptor-cli-alias", "what": "llmop decryptor --help works; llmop worker is an alias", "run": ["llmop", "decryptor", "--help"],
    "cwd": ".", "env": {}, "expect": "exit 0", "needs": [], "since": "2026-12-04",
-   "status": "pass", "last_run": "2026-12-04", "last_result": "exit 0; llmop worker --help prints the renamed notice"}
+   "status": "pass", "last_run": "2026-12-04", "last_result": "exit 0; llmop worker --help prints the renamed notice"},
+  {"id": "selfcheck-signed-request", "what": "self-check sends a 1-token signed request for e2e profiles and reports a wrong signing-key binding; ready profile_exists message does not push forget; admin 22-char hint", "run": ["python", "-m", "pytest", "-q", "tests/sdk", "-k", "self_check or profile_exists or 22_char"],
+   "cwd": ".", "env": {}, "expect": "exit 0", "needs": ["port"], "since": "2026-12-04",
+   "status": "pass", "last_run": "2026-12-04", "last_result": "13 passed (Windows 10, Python 3.11)"}
 ]}

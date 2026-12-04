@@ -209,7 +209,8 @@ def test_profile_exists_message_depends_on_status(tmp_path):
     with pytest.raises(SdkError) as exc:
         add_plain(LINK, KEY, profile="done", home=tmp_path)
     assert exc.value.code == "profile_exists"
-    assert "換個名稱" in exc.value.message and "llmop client forget --profile done" in exc.value.message
+    assert "已經存在，而且可用" in exc.value.message
+    assert "換個名稱" in exc.value.message and "llmop client forget --yes --profile done" in exc.value.message
     assert "pin" not in exc.value.message
 
     # 上一次 add 在核對指紋時失敗：設定檔已存下但 incomplete → 建議 pin，不建議 forget 重來
@@ -227,6 +228,215 @@ def test_profile_exists_message_depends_on_status(tmp_path):
     assert prof.signing_key_path.exists()  # 只是報錯，什麼都沒刪
     # 訊息裡的指令真的存在
     assert "pin" in sdk_cli.COMMANDS and "forget" in sdk_cli.COMMANDS
+    _assert_commands_parse(msg)
+
+
+def _assert_commands_parse(message: str) -> list[list[str]]:
+    """訊息裡每一段 ``llmop client <命令> …`` 都要是真的命令、真的參數（<…> 佔位換成假值後 argparse 接受）。"""
+    import re
+
+    found = []
+    for m in re.finditer(r"llmop client ([a-z-]+(?: [A-Za-z0-9_<>=./-]+)*)", message):
+        argv = [("x" if t.startswith("<") else t) for t in m.group(1).split(" ")]
+        assert argv[0] in sdk_cli.COMMANDS, argv
+        try:
+            client_cli._parser().parse_args(argv)
+        except SystemExit:  # argparse 不認得的參數
+            pytest.fail(f"訊息裡的指令不存在或參數不對：{m.group(0)}")
+        found.append(argv)
+    assert found, message
+    return found
+
+
+def test_profile_exists_ready_with_signing_key_does_not_push_forget(tmp_path):
+    """add --test 在簽章那一步失敗（bad_signature）時設定檔已經是 ready：再 add 一次的訊息
+    要先說「已經存在而且可用」，補救是請管理員換綁，不是 forget；forget 要寫明會刪簽章私鑰。"""
+    from llmop.sdk import keys as keyfile
+    from llmop.sdk import prepare_key
+
+    worker_pub = b64u_encode(crypto.public_raw(crypto.generate_worker_key()))
+    kid = crypto.worker_key_id(b64u_decode(worker_pub))
+    prof = store.new_profile("mine", home=tmp_path, api_link=LINK, api_key=KEY, encryption="required",
+                             status="ready", transport="auto", pinned_workers=(store.PinnedWorker(kid, worker_pub),))
+    store.save(prof)
+    key, _ = keyfile.ensure(prof.signing_key_path)
+    with pytest.raises(SdkError) as exc:
+        sdk_add_key(LINK, KEY, profile="mine", worker_fingerprint=kid, test=True, home=tmp_path)
+    msg = exc.value.message
+    assert exc.value.code == "profile_exists"
+    assert msg.startswith("設定檔「mine」已經存在，而且可用")
+    assert "bad_signature" in msg and "不要 forget" in msg and "換成 llmop client prepare --profile mine" in msg
+    assert "不會換掉金鑰" in msg  # prepare 冪等
+    assert "換個名稱" in msg
+    assert "llmop client forget --yes --profile mine：它會連簽章私鑰一起刪" in msg and "作廢" in msg
+    argvs = _assert_commands_parse(msg)
+    assert {a[0] for a in argvs} == {"self-check", "prepare", "forget"}
+    assert prof.signing_key_path.exists()  # 只是報錯，什麼都沒刪
+    # 訊息說 prepare 不會換掉金鑰：真的如此
+    public_key, _sig_id, created = prepare_key("mine", home=tmp_path)
+    assert not created and public_key == keyfile.key_info(key)[0]
+
+
+# --- self-check 的「簽章請求」（假的 HTTP；真的閘道見 test_sdk_flow） -------------------
+
+
+def _e2e_client(tmp_path, signed_reply):
+    """一個 ready 的加密設定檔＋假閘道：/e2e/v1/models 公布已釘選的解密端、明文被拒、
+    第一筆 POST（self-check 的「沒有簽章的請求」）回 bad_signature，之後的 POST 交給 signed_reply。"""
+    from llmop.sdk import keys as keyfile
+
+    worker_pub = b64u_encode(crypto.public_raw(crypto.generate_worker_key()))
+    kid = crypto.worker_key_id(b64u_decode(worker_pub))
+    prof = store.new_profile("e", home=tmp_path, api_link=LINK, api_key=KEY, encryption="required",
+                             status="ready", transport="auto", pinned_workers=(store.PinnedWorker(kid, worker_pub),))
+    store.save(prof)
+    key, _ = keyfile.ensure(prof.signing_key_path)
+    posts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/health"):
+            return httpx.Response(200, json={"ok": True})
+        if path.endswith("/e2e/v1/models"):
+            return httpx.Response(200, json={"data": [
+                {"id": "m1", "owned_by": "x", "llmop": {"key_id": kid, "public_key": worker_pub}}]})
+        if path.endswith("/v1/models"):
+            return httpx.Response(403, json={"error": {"code": "encryption_required", "message": "m"}})
+        if path.endswith("/e2e/v1/chat/completions"):
+            posts.append(json.loads(request.content))
+            if len(posts) == 1:
+                return httpx.Response(403, json={"error": {"code": "bad_signature", "message": "m"}})
+            return signed_reply(request)
+        return httpx.Response(404, json={"error": {"code": "not_found", "message": "m"}})
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    return Client.from_profile("e", home=tmp_path, http=http), posts, keyfile.key_info(key)[1]
+
+
+def _signed_item(checks):
+    from llmop.sdk.client import SIGNED_CHECK_ITEM
+
+    hits = [c for c in checks if c[0] == SIGNED_CHECK_ITEM]
+    assert len(hits) <= 1
+    return hits[0] if hits else None
+
+
+def test_self_check_signed_request_reports_bad_signature(tmp_path):
+    def wrong_binding(request):
+        return httpx.Response(403, json={"error": {"code": "bad_signature",
+                                                   "message": "簽章公鑰與標頭的 sig_key_id 不符"}})
+
+    client, posts, sig_id = _e2e_client(tmp_path, wrong_binding)
+    with client:
+        # 唯讀檢查（預設）抓不到：全部通過、沒送簽章請求
+        quiet = client.self_check()
+        assert all(ok for _i, ok, _n in quiet), quiet
+        assert _signed_item(quiet) is None and len(posts) == 1
+        checks = client._self_check(fix=False, send=True)
+    item, ok, note = _signed_item(checks)
+    assert not ok
+    assert "管理頁綁的簽章公鑰，跟這台電腦的簽章金鑰不同" in note
+    assert "「API Keys」頁→這把 key→「使用者的簽章公鑰」" in note
+    assert "llmop client prepare --profile e" in note and sig_id in note
+    _assert_commands_parse(note)
+    # 用的是真的簽章金鑰（不是 self-check 拿來測「沒簽章」的那把隨機金鑰）、只要 1 個 token
+    from llmop.protocol import Envelope
+    header = Envelope.from_json(posts[-1]).header
+    assert header.sig_key_id == sig_id and header.max_tokens == 1
+
+
+@pytest.mark.parametrize(("status", "code", "kind"), [
+    (429, "quota_exceeded", "quota"),
+    (401, "key_expired", "auth"),
+    (429, "queue_wait", "rate"),
+])
+def test_self_check_signed_request_other_errors(tmp_path, status, code, kind):
+    client, _posts, sig_id = _e2e_client(
+        tmp_path, lambda r: httpx.Response(status, json={"error": {"code": code, "message": "m"}}))
+    with client:
+        _item, ok, note = _signed_item(client._self_check(fix=False, send=True))
+    assert not ok and note.startswith(f"{kind}: {code}（") and sig_id not in note
+    assert "簽章公鑰" not in note  # 不是簽章的問題，不要叫人去換綁
+
+
+def test_self_check_signed_request_no_decryptor_online(tmp_path):
+    client, posts, _ = _e2e_client(tmp_path, lambda r: httpx.Response(500))
+    with client:
+        client._pinned_models = lambda: []  # 已釘選的解密端都不在線
+        _item, ok, note = _signed_item(client._self_check(fix=False, send=True))
+    assert not ok and note.startswith("offline: model_unavailable")
+    assert posts == []  # 沒有解密端就不送
+
+
+def test_self_check_signed_request_empty_reply_passes(tmp_path, monkeypatch):
+    """思考型模型只給 1 個 token：回空白、finish_reason=length，簽章其實過了 → 通過。"""
+    client, _posts, _ = _e2e_client(tmp_path, lambda r: httpx.Response(500))
+    seen = {}
+
+    def fake_chat(body, **kw):  # 閘道與解密端驗過簽章、模型沒回字
+        seen.update(kw)
+        return {"choices": [{"index": 0, "message": {"role": "assistant", "content": ""},
+                             "finish_reason": "length"}]}
+
+    monkeypatch.setattr(client, "chat", fake_chat)
+    with client:
+        _item, ok, note = _signed_item(client._self_check(fix=False, send=True))
+    assert ok and "模型沒回字" in note
+    assert seen["max_tokens"] == 1 and seen["transport"] == "e2e"
+
+
+def test_public_self_check_signature_is_unchanged():
+    """公開介面凍結：Client.self_check／AsyncClient.self_check 仍然只有 fix，維持唯讀。"""
+    import inspect
+
+    params = inspect.signature(Client.self_check).parameters
+    assert list(params) == ["self", "fix"] and params["fix"].default is False
+
+
+def test_self_check_send_ignored_for_plain(tmp_path):
+    def handler(request):
+        if request.url.path.endswith("/chat/completions"):
+            raise AssertionError("明文設定檔的 self-check 不該送對話")
+        return httpx.Response(200, json={"data": []})
+
+    with _client(handler, tmp_path) as c:
+        assert _signed_item(c._self_check(fix=False, send=True)) is None
+
+
+def test_cli_self_check_sends_by_default_for_e2e_only(sdk_home, monkeypatch, capsys):
+    calls = []
+
+    def fake_self_check(self, *, fix, send):
+        calls.append(send)
+        return [("x", True, "")]
+
+    monkeypatch.setattr(Client, "_self_check", fake_self_check)
+    monkeypatch.setattr(sdk_cli.getpass, "getpass", lambda prompt="": KEY)
+    assert client_cli.main(["add-plain", "--api-link", LINK, "--profile", "p"]) == 0
+    capsys.readouterr()
+    assert client_cli.main(["self-check", "--profile", "p"]) == 0
+    assert calls == [False] and "1 token" not in capsys.readouterr().out  # 明文：不送、不提
+    monkeypatch.setattr(Client, "transport", property(lambda self: "e2e"))
+    assert client_cli.main(["self-check", "--profile", "p"]) == 0
+    out = capsys.readouterr().out
+    assert calls == [False, True]
+    assert out.startswith("這一步會送出一個 1 token 的請求") and "--no-send" in out
+    assert client_cli.main(["self-check", "--profile", "p", "--no-send"]) == 0
+    assert calls == [False, True, False] and "1 token" not in capsys.readouterr().out
+
+
+def test_admin_page_22_char_hint_names_both_ids():
+    """管理頁：貼了 22 個字元（解密端指紋或簽章金鑰 ID 都是這個長度）時，兩種都要講到。"""
+    from pathlib import Path
+
+    page = (Path(__file__).resolve().parents[2] / "src" / "llmop" / "web" / "static" / "page-keys.js")
+    text = page.read_text(encoding="utf-8")
+    line = next(t for t in text.splitlines() if "v.length === 22" in t)
+    assert "指紋或簽章金鑰 ID（22 個字元）" in line and "不是簽章公鑰（43 個字元）" in line
+    assert "請貼 llmop client prepare 印出的 public_key" in line
+    # 其他提示不變
+    assert 'v.startsWith("llmop_reg_")' in text and 'v.startsWith("sk-llop-")' in text
+    assert "簽章公鑰是 43 個英數字" in text
 
 
 def test_add_key_test_request_uses_enough_tokens(tmp_path):

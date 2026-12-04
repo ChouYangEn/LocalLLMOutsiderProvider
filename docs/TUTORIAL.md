@@ -610,7 +610,9 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
      這時連結和 key **其實已經存好了**，問題排除後補上就好：`llmop client pin --profile home --fingerprint <指紋>`。
      **不要為了重來去 `llmop client forget`**：它會把你的簽章私鑰一起刪掉，之前交給 A 的 `public_key` 就作廢，
      要重新 `prepare`、請 A 把那把 key 換綁新的公鑰。
-   - 再打一次 `add` 出現 `設定檔「home」已存在…`：同上，用 `llmop client pin` 補指紋，不是 `forget`。
+   - 再打一次 `add` 出現 `設定檔「home」已存在，但還沒完成…`：同上，用 `llmop client pin` 補指紋，不是 `forget`。
+   - 再打一次 `add` 出現 `設定檔「home」已經存在，而且可用…`：設定檔早就好了，重跑 `add` 沒有用。
+     如果是因為下面的 `bad_signature` 才想重來，照訊息請 A 換綁，**不要 `forget`**。
    - `錯誤（auth）：…`：key 不對、過期、被暫停或被撤銷。請 A 看那把 key 的狀態。
    - `錯誤（trust）：簽章公鑰與標頭的 sig_key_id 不符`、`錯誤（trust）：這把 API 金鑰還沒有登記簽章公鑰`，或其他簽章不對的 `錯誤（trust）`
      （出現在 `--test` 或之後的請求；代碼是 `bad_signature`）：A 建 key 時沒有貼你的 `public_key`，或貼的不是這台電腦這個設定檔**現在**的那一把
@@ -622,7 +624,8 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
 
 ### 步驟 B6：自我檢查
 
-1. **做什麼**：檢查設定檔是否完整、連結和 key 是否有效、檔案只有你自己讀得到。不會送任何對話內容。
+1. **做什麼**：檢查設定檔是否完整、連結和 key 是否有效、檔案只有你自己讀得到。明文設定檔不會送任何對話內容；
+   加密設定檔最後會用你的簽章金鑰送一筆 1 個 token 的請求（內容只有 `ping`，花極少額度），確認 A 綁的簽章公鑰是對的。
 2. **打什麼**（`tiny` 換成你的設定檔名稱，例如 `home`）：
 
    ```powershell
@@ -638,9 +641,13 @@ LocalLLMOutsiderProvider（指令叫 `llmop`）有兩種人會用：
    PASS  API key 有效（plain）　1 個模型
    ```
 
-   加密的設定檔還會多幾行：`檔案權限：signing_key.json`、`明文被拒（必須加密的 key）`、`沒有簽章的請求被拒`，都要是 `PASS`。
-   **全部 `PASS` 還不代表 A 綁的簽章公鑰是對的**（自我檢查不會用你的私鑰真的送對話）；一定要做步驟 B7 真的問一句。
+   加密的設定檔第一行會先說 `這一步會送出一個 1 token 的請求…`，然後多幾行：`檔案權限：signing_key.json`、`明文被拒（必須加密的 key）`、
+   `沒有簽章的請求被拒`，最後一行是 `簽章請求（用這台電腦的簽章金鑰送 1 token）`，都要是 `PASS`
+   （最後一行後面寫「模型沒回字…不是錯誤」也算通過）。不想花這一點額度就加 `--no-send`，但那樣就不知道 A 綁的簽章公鑰對不對。
 4. **不是這樣怎麼辦**：
+   - `FAIL  簽章請求…　這把 key 在管理頁綁的簽章公鑰，跟這台電腦的簽章金鑰不同（或還沒綁）…`：照步驟 B5 的 `bad_signature` 那一條請 A 換綁；
+     訊息最後印的 `sig_key_id` 要跟 A 那邊這把 key 的「簽章金鑰 ID」一樣。
+   - `FAIL  簽章請求…　quota: …`、`auth: …`、`offline: …` 這類：簽章沒測到（額度用完、key 不能用、解密端沒在線…），先照冒號後面的原因處理再跑一次。
    - `FAIL  檔案權限：…　還有其他人有權限：…`：加 `--fix` 再跑一次：`llmop client self-check --profile tiny --fix`。
    - `FAIL  API 連結連得到　連不上或連結已更換（向服務提供者拿新連結）`：A 的伺服器沒開，或連結換了（見步驟 B8）。
    - `FAIL  API key 有效（…）　auth: …`：key 被撤銷或過期，請 A 給你新的。

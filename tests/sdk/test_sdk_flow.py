@@ -142,6 +142,49 @@ async def test_add_stops_on_wrong_fingerprint_then_pin_completes(make_stack):
         assert _text(await asyncio.to_thread(_ask, client)) == DEFAULT_REPLY
 
 
+async def test_self_check_catches_wrong_signing_key_binding(make_stack):
+    """真機踩過的：管理頁把 key 綁到別的簽章公鑰。唯讀的 self-check 全部通過（/e2e/v1/models 不驗簽章），
+    送 1 token 的簽章請求才抓得到；換綁之後通過。重跑 add 的訊息不叫人 forget。"""
+    from llmop.sdk.client import SIGNED_CHECK_ITEM
+
+    stack = await make_stack()
+    fingerprint = stack.worker_keys[0]["key_id"]
+    _mine_pub, mine_id, _ = prepare_key("mine")
+    other_pub, _other_id, _ = prepare_key("someone-else")
+    rec, secret = await stack.console.create_key("wrong binding", sig_public_key=other_pub,
+                                                 encryption="required")
+
+    # add --test：釘選成功（設定檔已經 ready），測試請求才在簽章那一步被拒
+    with pytest.raises(SdkError) as exc:
+        await asyncio.to_thread(add_key, stack.tunnel_url, secret, profile="mine",
+                                worker_fingerprint=fingerprint, test=True)
+    assert exc.value.code == "bad_signature"
+    assert store.load("mine").status == "ready"
+    with pytest.raises(SdkError) as again:
+        await asyncio.to_thread(add_key, stack.tunnel_url, secret, profile="mine",
+                                worker_fingerprint=fingerprint)
+    assert again.value.code == "profile_exists" and "不要 forget" in again.value.message
+
+    with Client.from_profile("mine") as client:
+        quiet = await asyncio.to_thread(client.self_check)  # 唯讀：抓不到
+        assert all(ok for _i, ok, _n in quiet), quiet
+        assert SIGNED_CHECK_ITEM not in [c[0] for c in quiet]
+
+        checks = await asyncio.to_thread(lambda: client._self_check(fix=False, send=True))
+        failed = [c for c in checks if not c[1]]
+        assert [c[0] for c in failed] == [SIGNED_CHECK_ITEM], checks
+        note = failed[0][2]
+        assert "簽章金鑰不同" in note and mine_id in note and "llmop client prepare --profile mine" in note
+
+        # 管理員換綁成這台電腦的公鑰 → 通過
+        status, data = await stack.console.call("PATCH", f"/admin/api/keys/{rec['id']}",
+                                                {"sig_public_key": _mine_pub})
+        assert status == 200, data
+        checks = await asyncio.to_thread(lambda: client._self_check(fix=False, send=True))
+        assert all(ok for _i, ok, _n in checks), checks
+        assert SIGNED_CHECK_ITEM in [c[0] for c in checks]
+
+
 async def test_add_without_prepare_is_refused(make_stack):
     stack = await make_stack()
     with pytest.raises(SdkError) as exc:

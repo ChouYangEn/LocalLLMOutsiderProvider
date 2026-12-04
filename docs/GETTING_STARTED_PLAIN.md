@@ -217,7 +217,7 @@ llmop --version
 |---|---|
 | 註冊碼（`llmop_reg_…`） | 這是註冊碼（給別台電腦的解密端報到用），不是簽章公鑰。請向用戶端要 llmop client prepare 印出的 public_key。 |
 | API key（`sk-llop-…`） | 這是 API key，不是簽章公鑰。請向用戶端要 llmop client prepare 印出的 public_key。 |
-| 22 個字元（指紋，**或 `sig_key_id`**） | 這看起來是解密端指紋（22 個字元），不是簽章公鑰（43 個字元）。 |
+| 22 個字元（指紋，**或 `sig_key_id`**） | 這看起來是解密端指紋或簽章金鑰 ID（22 個字元），不是簽章公鑰（43 個字元）。請貼 llmop client prepare 印出的 public_key。 |
 | 長度不對、少貼一截、前後有空白或引號 | 簽章公鑰是 43 個英數字（含 - 與 _）。請確認整串都貼上了、前後沒有空白或引號。 |
 | 選了「必須加密」卻空著 | 「必須加密」要先貼上用戶端的簽章公鑰（他執行 llmop client prepare 得到的 43 個字元）。 |
 
@@ -838,8 +838,9 @@ test reply: …
 | `no signing key for this profile yet: run llmop client prepare first …` | 沒做第 ① 步，或 `--profile` 名字跟 ① 不一樣 | 用同一個名字先 `prepare` |
 | `伺服器沒有公布這個指紋的金鑰（解密端沒上線、上線了但 0 個模型，或指紋打錯）；沒有釘選` | 見[第 8 節 `fingerprint_mismatch`](#8-常見錯誤對照表) | **不要 `forget`。** 問題排除後用下面的 `pin` 補上 |
 | `指紋不符，可能被調包，沒有釘選` | 伺服器給的資料跟指紋對不起來 | **停下來**，用別的管道跟管理員重新核對指紋 |
-| 再跑一次 `add` 出現 `設定檔「home」已存在…` | 上一次 `add` 其實已經把連結和 key 存好了，只差指紋沒對上 | **不要 `forget`。** 用下面的 `pin` |
+| 再跑一次 `add` 出現 `設定檔「home」已存在，但還沒完成…` | 上一次 `add` 其實已經把連結和 key 存好了，只差指紋沒對上 | **不要 `forget`。** 用下面的 `pin` |
 | 印了 `Decryptor fingerprint matches; pinned` 之後，`--test` 那一步出現 `錯誤（trust）：簽章公鑰與標頭的 sig_key_id 不符` | 指紋對了、設定檔也**已經存好、釘好**；是管理頁那把 key 綁的簽章公鑰不是你現在這一把 | **不要 `forget`、不要再跑 `add`。** 照 [6.7](#67-加密送出去回-bad_signature簽章公鑰對不上) 請管理員換綁 |
+| 簽章那一步失敗後又跑一次 `add`，出現 `設定檔「home」已經存在，而且可用（狀態 ready…）。如果是因為 bad_signature（簽章不符）才想重來：不要 forget…` | 設定檔早就存好、釘好了，重跑 `add` 不會有任何改變 | 照訊息做：請管理員換綁成 `llmop client prepare --profile home` 印的 `public_key`（6.7）；`prepare` 已經有金鑰時只印現有的公鑰，不會換掉 |
 
 **`add` 在指紋那一步失敗時，連結和 key 已經存好了**（設定檔處於「還沒完成」`incomplete` 的狀態）。這時要做的是**補釘指紋**，不是重來：
 
@@ -909,15 +910,19 @@ tiny	plain	ready	https://api.example.test/…	釘選 0
 
 狀態是 `incomplete` 表示加密的設定檔還沒釘指紋（用 `pin` 補上）。
 
-進一步檢查（不會送出任何對話內容）：
+進一步檢查：
 
 ```
 llmop client self-check --profile home
 ```
 
+加密的設定檔，最後一項「簽章請求」會用**這台電腦真的簽章金鑰**送一筆 1 個 token 的請求（內容只有 `ping`，花極少額度），
+確認管理頁那把 key 綁的簽章公鑰就是你這一把；其他項目都不送對話。明文設定檔不送。不想送就加 `--no-send`（但這樣抓不到綁錯簽章公鑰，見 [6.7](#67-加密送出去回-bad_signature簽章公鑰對不上)）。
+
 **會看到**每一項一行，全部 `PASS` 就沒問題：
 
 ```
+這一步會送出一個 1 token 的請求：最後一項「簽章請求」用這台電腦的簽章金鑰送一筆真的請求（花極少額度），確認管理頁綁的簽章公鑰對得上。不想送就加 --no-send。
 PASS  檔案權限：config.json　只有本人
 PASS  檔案權限：signing_key.json　只有本人
 PASS  設定檔完整
@@ -925,9 +930,15 @@ PASS  API 連結連得到
 PASS  API key 有效（e2e）　1 個模型
 PASS  明文被拒（必須加密的 key）　encryption_required
 PASS  沒有簽章的請求被拒　bad_signature
+PASS  簽章請求（用這台電腦的簽章金鑰送 1 token）　閘道與解密端都接受了這台電腦的簽章
 ```
 
-`FAIL  檔案權限…` → 加 `--fix` 再跑一次。其他 `FAIL` 對照[第 8 節](#8-常見錯誤對照表)。
+最後一項後面多了「（模型沒回字，只給 1 個 token 時常見，不是錯誤）」也是通過：會先思考的模型 1 個 token 來不及回字，但簽章已經驗過了。
+
+`FAIL  檔案權限…` → 加 `--fix` 再跑一次。
+`FAIL  簽章請求…　這把 key 在管理頁綁的簽章公鑰，跟這台電腦的簽章金鑰不同（或還沒綁）…` → 照 [6.7](#67-加密送出去回-bad_signature簽章公鑰對不上) 請管理員換綁。
+`FAIL  簽章請求…　quota: quota_exceeded（額度用完，簽章沒測到）` 這類 → 簽章**沒測到**，原因寫在冒號前後（額度、key 過期、太頻繁、連不上、沒有解密端在線…），
+修好再跑一次。其他 `FAIL` 對照[第 8 節](#8-常見錯誤對照表)。
 
 ### 6.4 連結換了：`set-link`
 
@@ -1042,7 +1053,7 @@ print(reply.choices[0].message.content)
 
 ### 6.7 加密送出去回 `bad_signature`（簽章公鑰對不上）
 
-**看到什麼**（這次真機實測碰到的）：加密設定檔 `client.models()` 正常列出模型、`llmop client self-check` 也可能全部 `PASS`，
+**看到什麼**（這次真機實測碰到的）：加密設定檔 `client.models()` 正常列出模型，
 但一送對話（`client.chat(...)`，或 `llmop client add --test` 的測試那一步）就失敗：
 
 ```
@@ -1051,8 +1062,15 @@ print(reply.choices[0].message.content)
 
 自己寫程式時印出來是 `錯誤（trust）bad_signature：簽章公鑰與標頭的 sig_key_id 不符`。
 
+`llmop client self-check` 會在最後一項「簽章請求」直接指出來（它用你真的簽章金鑰送一筆 1 token 的請求，見 [6.3](#63-檢查設定)），
+並印出這台電腦**目前**的 `sig_key_id` 讓你跟管理頁對照：
+
+```
+FAIL  簽章請求（用這台電腦的簽章金鑰送 1 token）　這把 key 在管理頁綁的簽章公鑰，跟這台電腦的簽章金鑰不同（或還沒綁）。請管理員在「API Keys」頁→這把 key→「使用者的簽章公鑰」換成 llmop client prepare --profile home 印出的 public_key。這台電腦目前的 sig_key_id：<22 個字元>（管理頁這把 key 的「簽章金鑰 ID」綁對了就會跟它一樣）
+```
+
 **意思**：管理頁上**這把 key 綁的簽章公鑰**，跟你這台電腦**現在**的簽章金鑰不是同一組。閘道拿 key 上綁的公鑰算出一個 `sig_key_id`，
-跟你請求裡帶的 `sig_key_id` 比，對不上就拒絕。（列模型不檢查簽章，所以 `models()` 會通；`self-check` 也不會用你真正的私鑰送對話，所以抓不到這個錯。）
+跟你請求裡帶的 `sig_key_id` 比，對不上就拒絕。（列模型不檢查簽章，所以 `models()` 會通；`self-check --no-send` 只做唯讀檢查，也抓不到。）
 
 **常見原因：**
 
@@ -1156,8 +1174,8 @@ print(reply.choices[0].message.content)
 - [ ] 等管理員交回：API 連結、key、指紋
 - [ ] `llmop client add --profile <名稱> --api-link <API_LINK> --fingerprint <FINGERPRINT> --test`（6.2 ④）
 - [ ] 看到 `Decryptor fingerprint matches; pinned` 和 `transport: e2e`
-- [ ] `llmop client self-check --profile <名稱>` 全部 `PASS`（6.3）
-- [ ] 用 6.5 的程式問一句，有回答（`self-check` 全 `PASS` 不代表簽章公鑰綁對了，一定要真的問一句）
+- [ ] `llmop client self-check --profile <名稱>` 全部 `PASS`，包括最後一項「簽章請求」（6.3；加了 `--no-send` 就沒有這項，也就不知道簽章公鑰有沒有綁對）
+- [ ] 用 6.5 的程式問一句，有回答
 - [ ] 記住：**不要隨便 `forget`**；指紋沒對上用 `pin` 補；`bad_signature` 照 6.7 請管理員換綁
 
 之後要記得（明文、加密都一樣）：
@@ -1182,14 +1200,15 @@ print(reply.choices[0].message.content)
 | `invalid_api_key`（HTTP 401） | key 打錯、貼不完整，或根本不是這台伺服器的 key | 重新貼一次；確認連結和 key 是同一位管理員給的 |
 | `encryption_required`（HTTP 403，訊息 `This API key only works through the encrypted relay (/e2e/v1).`） | 這是「必須加密」的 key，卻拿去走明文（例如直接填進 OpenAI 相容工具、或打 `/v1/me`）。**key 本身是有效的** | 用 `llmop client prepare` → `add` 建加密設定檔（6.2）。只是想檢查 key 還能不能用，看到這個就代表能用（[第 9 節](#9-已知行為2026-12-實測版本-040a3)第 2 點） |
 | `unauthorized`（**加密**入口） | 加密入口不細分原因：key 無效、**過期**、被撤銷、被暫停，都回這一個 | 用 `GET <API_LINK>/v1/me` 檢查（不花額度；過期會明講 `key_expired`，見[第 9 節](#9-已知行為2026-12-實測版本-040a3)第 2 點），或請管理員在管理頁看這把 key 的狀態 |
-| `bad_signature`：`簽章公鑰與標頭的 sig_key_id 不符`（**加密**入口） | 管理頁這把 key 綁的簽章公鑰，**不是你現在這一把**（你 `forget` 後重新 `prepare` 過、管理員貼了舊的、換了電腦、或 `--profile` 名字用錯）。`models()` 照樣會通，只有送對話才失敗 | 照 [6.7](#67-加密送出去回-bad_signature簽章公鑰對不上)：`llmop client prepare --profile <名稱>` 印出**目前**的公鑰（不會換掉），請管理員換綁、核對「簽章金鑰 ID」 |
+| `bad_signature`：`簽章公鑰與標頭的 sig_key_id 不符`（**加密**入口）；或 `self-check` 印 `FAIL  簽章請求…　這把 key 在管理頁綁的簽章公鑰，跟這台電腦的簽章金鑰不同` | 管理頁這把 key 綁的簽章公鑰，**不是你現在這一把**（你 `forget` 後重新 `prepare` 過、管理員貼了舊的、換了電腦、或 `--profile` 名字用錯）。`models()` 照樣會通，只有送對話（或 `self-check` 的簽章請求）才失敗 | 照 [6.7](#67-加密送出去回-bad_signature簽章公鑰對不上)：`llmop client prepare --profile <名稱>` 印出**目前**的公鑰（不會換掉），請管理員換綁、核對「簽章金鑰 ID」 |
 | `bad_signature`：`這把 API 金鑰還沒有登記簽章公鑰` | 這把 key 根本沒綁簽章公鑰 | 同上，請管理員貼上你的公鑰 |
 
 ### 設定檔的問題（用戶端本機）
 
 | 看到 | 為什麼 | 怎麼辦 |
 |---|---|---|
-| `profile_exists`：`設定檔「…」已存在` | 這個名字已經有設定檔了。最常見：上一次 `add` 在核對指紋時失敗，但連結和 key 其實已經存好 | **加密的設定檔**：先試 `llmop client pin --profile <名稱> --fingerprint <指紋>`，通常這樣就好。真的要整個重來才 `llmop client forget --profile <名稱> --yes`——**它會連簽章私鑰一起刪**，之後要重新 `prepare` 並請管理員換綁公鑰（6.2）。**明文的設定檔**：`forget` 後重新 `add-plain` 即可，或換一個名字 |
+| `profile_exists`：`設定檔「…」已存在，但還沒完成…` | 上一次 `add` 在核對指紋時失敗，但連結和 key 其實已經存好 | `llmop client pin --profile <名稱> --fingerprint <指紋>`，通常這樣就好（6.2） |
+| `profile_exists`：`設定檔「…」已經存在，而且可用（狀態 ready…）` | 設定檔早就建好了。加密的設定檔最常見：`add --test` 釘好指紋之後才在簽章那一步失敗（`bad_signature`） | **不要 `forget`。** 是 `bad_signature` 就照 [6.7](#67-加密送出去回-bad_signature簽章公鑰對不上) 請管理員換綁（`llmop client prepare --profile <名稱>` 只印現有的公鑰，不會換掉）；要另建一個就換名字。真的要整個重來才 `llmop client forget --yes --profile <名稱>`——**它會連簽章私鑰一起刪**，之前交給管理員的公鑰就作廢，要重新 `prepare` 並請管理員換綁。**明文的設定檔**：`forget` 後重新 `add-plain` 即可，或換一個名字 |
 | `profile_incomplete`：`no signing key for this profile yet` | 要建加密設定檔，但這個名字還沒做過 `prepare`（或 `forget` 把私鑰刪了） | `llmop client prepare --profile <名稱>` → 公鑰交給管理員 → 再 `add` |
 | `llmop client profiles` 那一行是 `incomplete`；`self-check` 印 `FAIL  設定檔完整　還沒釘選解密端（llmop client pin）` | 上一次 `add` 在核對指紋時失敗；連結和 key 已經存好 | `llmop client pin --profile <名稱> --fingerprint <指紋>`，看到 `已釘選：…` 就好（6.2 ④）。**不是 `forget`** |
 | `profile_not_found`：`找不到設定檔「…」` | 名字打錯，或還沒建 | `llmop client profiles` 看有哪些 |
@@ -1282,7 +1301,8 @@ print(reply.choices[0].message.content)
 8. **思考型模型在 `max_tokens` 太小時回空白。** 簡單問題也花了約 1500–3500 個輸出 token 在思考；建議給 8192 以上（[第 12 節](#12-會先思考的模型thinkingreasoning)）。
 9. **用 LM Studio 時，`GET <API 連結>/v1/models` 會帶 `context_length`**（0.4.0a4 起）：是 LM Studio **目前載入**的 context，
    不是模型的最大值；沒載入的模型不帶這個欄位。程式可以用它決定一次塞多少內容。加密入口的模型清單目前還沒有這個欄位。
-10. **加密 key 綁錯簽章公鑰時，`models()` 會通、`chat()` 回 `bad_signature`**（`簽章公鑰與標頭的 sig_key_id 不符`），`self-check` 抓不到。
+10. **加密 key 綁錯簽章公鑰時，`models()` 會通、`chat()` 回 `bad_signature`**（`簽章公鑰與標頭的 sig_key_id 不符`）。
+    那次的版本 `self-check` 抓不到；之後的版本 `self-check` 預設會送一筆 1 token 的簽章請求，最後一項直接報「簽章公鑰不同」並印出本機的 `sig_key_id`（加 `--no-send` 就不送、也抓不到）。
     換綁之後就好，見 [6.7](#67-加密送出去回-bad_signature簽章公鑰對不上)。
 11. **舊版（0.4.0a3）的解密端讀自己的 `config.json`，預設問 Ollama**：用 LM Studio 時「上線的 worker 1 台」但 0 個模型，管理頁不警告。
     0.4.0a4 起改成沿用 `config.yaml` 並紅字警告（[5.8](#58-舊版040a3-以前上線的-worker-1-台但加密列不出模型)）。
