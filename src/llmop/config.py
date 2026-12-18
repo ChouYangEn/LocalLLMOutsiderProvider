@@ -80,8 +80,17 @@ class Backend:
     timeout: float = 600.0  # idle (no progress) timeout in seconds
     connect_timeout: float = 10.0
     max_concurrency: int = 4  # simultaneous requests sent to this backend
-    # Ollama only: send options.num_ctx (0 = leave server default).
+    # Ollama only: the context window (tokens), sent as options.num_ctx with every chat
+    # request. 0 = leave it to Ollama (OLLAMA_CONTEXT_LENGTH, else its default: 4096 on
+    # GPUs under 24 GB), which silently drops the start of longer prompts. The KV cache
+    # (VRAM) grows with it, times OLLAMA_NUM_PARALLEL.
     context_size: int = 0
+    # Ollama only: how long Ollama keeps the model loaded after a request: "30m", "2h",
+    # seconds as a number, -1 = forever, 0 = unload at once. None = Ollama's default (5m).
+    keep_alive: str | int | None = None
+    # Ollama only: chat through the native /api/chat (context_size / keep_alive only
+    # work there). false = Ollama's OpenAI-compatible /v1, as before 0.4.0a5.
+    native_chat: bool = True
     # Extra JSON merged into every upstream request body (e.g. {"keep_alive": "30m"}).
     extra_body: dict = field(default_factory=dict)
 
@@ -293,6 +302,28 @@ def _float(value: Any, what: str, low: float, high: float | None = None) -> floa
     return number
 
 
+# Go duration as Ollama parses it ("30m", "1h30m", "-1s", "90s") or plain seconds.
+_DURATION = re.compile(r"-?(\d+(\.\d+)?(ns|us|µs|ms|s|m|h))+")
+
+
+def _keep_alive(value: Any, what: str) -> str | int | None:
+    """Ollama ``keep_alive``: None, whole seconds (-1 = forever) or a duration string."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if isinstance(value, bool):
+        raise ConfigError(f"{what} must be a duration like 30m or 2h, or seconds; got {value!r}")
+    if isinstance(value, (int, float)):
+        if value != int(value) or value < -1:
+            raise ConfigError(f"{what} must be whole seconds (-1 = forever), got {value!r}")
+        return int(value)
+    text = str(value).strip()
+    if re.fullmatch(r"-?\d+", text):
+        return int(text)
+    if not _DURATION.fullmatch(text):
+        raise ConfigError(f"{what} must be a duration like 30m or 2h, or seconds; got {value!r}")
+    return text
+
+
 def _bool(value: Any, what: str) -> bool:
     if not isinstance(value, bool):
         raise ConfigError(f"{what} must be true or false, got {value!r}")
@@ -461,6 +492,9 @@ def parse_config(raw: dict | None, path: Path | None = None) -> Config:
         b["api_key"] = resolve_secret(b.get("api_key"))
         b["models"] = [str(m) for m in _as_list(b.get("models", ["*"]), "backend models")]
         _check_keys(b, Backend.__dataclass_fields__, f"backends[{i}]")
+        b["context_size"] = _int(b.get("context_size", 0), f"backends[{i}].context_size")
+        b["keep_alive"] = _keep_alive(b.get("keep_alive"), f"backends[{i}].keep_alive")
+        b["native_chat"] = _bool(b.get("native_chat", True), f"backends[{i}].native_chat")
         backends.append(Backend(**b))
     names = [b.name for b in backends]
     if len(names) != len(set(names)):

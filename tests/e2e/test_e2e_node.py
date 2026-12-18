@@ -131,7 +131,7 @@ async def test_local_listener_refuses_forwarded_requests_even_for_reads(make_sta
     async with stack.http.post(stack.local_url + "/v1/chat/completions", json=CHAT) as resp:
         assert resp.status == 200
         assert (await resp.json())["model"] == OLLAMA_MODEL
-    assert stack.backends["ollama"].paths == ["/v1/chat/completions"]
+    assert stack.backends["ollama"].paths == ["/api/chat"]  # Ollama chat: native API
 
 
 # ---------------------------------------------------------------------------

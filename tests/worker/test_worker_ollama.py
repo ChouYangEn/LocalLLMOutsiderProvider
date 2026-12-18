@@ -215,3 +215,26 @@ def test_bad_ollama_reply_is_backend_error(data):
     with pytest.raises(BackendError) as info:
         from_ollama(data, "m")
     assert info.value.code == "backend_error"
+
+
+async def test_num_ctx_and_keep_alive_reach_ollama(monkeypatch):
+    """閘道 config.yaml 的 context_size／keep_alive（或解密端自己設定的 num_ctx／keep_alive）每筆都帶給 Ollama。"""
+    from llmop.worker.backends import ollama as worker_ollama
+    from llmop.worker.config import BackendConfig
+
+    sent = []
+
+    async def fake_request_json(session, method, url, *, timeout, payload=None):
+        sent.append((url, payload))
+        return ollama_reply(content="ok")
+
+    monkeypatch.setattr(worker_ollama, "request_json", fake_request_json)
+    body = {"messages": [{"role": "user", "content": "hi"}]}
+    cfg = BackendConfig(kind="ollama", base_url="http://127.0.0.1:11434", num_ctx=16384, keep_alive="30m")
+    await worker_ollama.make(cfg, None, 60).chat(body, "qwen3:8b", 64)
+    await worker_ollama.make(BackendConfig(kind="ollama", base_url="http://127.0.0.1:11434"), None, 60).chat(
+        body, "qwen3:8b", 64)
+    (url, first), (_, plain) = sent
+    assert url.endswith("/api/chat")
+    assert first["options"] == {"num_predict": 64, "num_ctx": 16384} and first["keep_alive"] == "30m"
+    assert plain["options"] == {"num_predict": 64} and "keep_alive" not in plain

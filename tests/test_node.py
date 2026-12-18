@@ -348,8 +348,18 @@ async def test_busy_port_refuses_to_start(node_factory):
 
 
 def test_startup_warnings(tmp_path):
-    cfg = make_config(tmp_path, queue={"slots": 6})
+    ollama = {"name": "ollama", "type": "ollama", "base_url": "http://ollama.test:11434",
+              "max_concurrency": 6}
+    cfg = make_config(tmp_path, queue={"slots": 6}, backends=[{**ollama, "context_size": 16384}])
     assert startup_warnings(cfg) == []
+    # Ollama without context_size: its small default context silently cuts long prompts.
+    cfg = make_config(tmp_path, queue={"slots": 6})
+    [w] = startup_warnings(cfg)
+    assert "context_size is not set" in w and "ollama" in w
+    cfg = make_config(tmp_path, queue={"slots": 6},
+                      backends=[{**ollama, "context_size": 16384, "native_chat": False}])
+    [w] = startup_warnings(cfg)
+    assert "native_chat is false" in w
     cfg = make_config(tmp_path, queue={"slots": 6}, backends=[
         {"name": "cpp", "type": "llamacpp", "base_url": "http://127.0.0.1:8080", "max_concurrency": 2}])
     text = " ".join(startup_warnings(cfg))

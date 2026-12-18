@@ -7,7 +7,7 @@ Usage::
         fake_net.ollama.reply = "Hi"          # tweak behaviour
         ... fake_net.ollama.requests[-1]      # inspect what the gateway sent
 
-Hosts: ``ollama.test`` (kind "ollama": /api/tags, /api/show and /v1/*) and
+Hosts: ``ollama.test`` (kind "ollama": /api/tags, /api/show, /api/chat and /v1/*) and
 ``vllm.test`` (kind "vllm": /v1/* only). Any other host is "connection refused".
 """
 
@@ -60,8 +60,9 @@ class FakeLLM:
     # ------------------------------------------------------------ helpers
     @property
     def last(self) -> dict:
-        """JSON body of the last generation request."""
-        gen = [r for r in self.requests if r["path"].startswith("/v1/") and r["method"] == "POST"]
+        """JSON body of the last generation request (``/v1/*`` or Ollama's ``/api/chat``)."""
+        gen = [r for r in self.requests if r["method"] == "POST"
+               and (r["path"].startswith("/v1/") or r["path"] == "/api/chat")]
         return gen[-1]["json"]
 
     def pieces(self) -> list[str]:
@@ -114,7 +115,66 @@ class FakeLLM:
         if request.method == "POST" and path in ("/v1/chat/completions", "/v1/completions",
                                                   "/v1/embeddings"):
             return await self._generate(path, body or {})
+        if self.kind == "ollama" and request.method == "POST" and path == "/api/chat":
+            return await self._native_chat(body or {})
         return httpx.Response(404, text="404 page not found")
+
+    # ------------------------------------------------------------ Ollama native /api/chat
+    def _native_usage(self) -> dict:
+        return ({"prompt_eval_count": self.prompt_tokens, "eval_count": len(self.pieces())}
+                if self.usage else {})
+
+    async def _native_chat(self, body: dict) -> httpx.Response:
+        """Ollama's /api/chat: one JSON object, or NDJSON lines when ``stream`` is true
+        (Ollama's default when ``stream`` is missing). Errors are ``{"error": "..."}``."""
+        model = body.get("model", "")
+        if self.fail is not None:
+            status, payload = self.fail
+            if isinstance(payload, dict) and isinstance(payload.get("error"), dict):
+                payload = {"error": payload["error"].get("message", "")}  # native shape
+            return httpx.Response(status, **({"json": payload} if not isinstance(payload, str)
+                                             else {"text": payload}))
+        if not self._known(model):
+            return httpx.Response(404, json={"error": f'model "{model}" not found, try pulling it first'})
+        if self.timeout:
+            raise httpx.ReadTimeout("timed out")
+        if body.get("stream", True):
+            return httpx.Response(200, headers={"content-type": "application/x-ndjson"},
+                                  content=self._native_stream(model))
+        self._enter()
+        try:
+            if self.first_delay:
+                await asyncio.sleep(self.first_delay)
+        finally:
+            self.active -= 1
+        return httpx.Response(200, json={
+            "model": model, "created_at": "2026-01-01T00:00:00Z",
+            "message": {"role": "assistant", "content": self.reply},
+            "done": True, "done_reason": "stop", **self._native_usage()})
+
+    async def _native_stream(self, model: str):
+        self._enter()
+        try:
+            if self.first_delay:
+                await asyncio.sleep(self.first_delay)
+
+            def line(payload: dict) -> bytes:
+                return json.dumps({"model": model, "created_at": "2026-01-01T00:00:00Z",
+                                   **payload}).encode() + b"\n"
+
+            for i, piece in enumerate(self.pieces()):
+                if i == 1 and self.drop_mid_stream:
+                    raise httpx.ReadError("connection reset by peer")
+                if i == 1 and self.mid_stream_error:
+                    yield b'{"error":"out of memory"}\n'
+                    return
+                if i and self.delay:
+                    await asyncio.sleep(self.delay)
+                yield line({"message": {"role": "assistant", "content": piece}, "done": False})
+            yield line({"message": {"role": "assistant", "content": ""}, "done": True,
+                        "done_reason": "stop", **self._native_usage()})
+        finally:
+            self.active -= 1
 
     async def _generate(self, path: str, body: dict) -> httpx.Response:
         model = body.get("model", "")

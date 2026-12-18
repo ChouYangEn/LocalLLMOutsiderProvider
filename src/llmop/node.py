@@ -65,6 +65,22 @@ def startup_warnings(cfg: Config) -> list[str]:
             "it. Long prompts then fail with context_length_exceeded. Start the backend "
             "with a context of (slots x per-request context), or lower queue.slots."
         )
+    ollama = [b for b in cfg.backends if b.type == "ollama"] if "gateway" in cfg.roles else []
+    unset = [b.name for b in ollama if b.context_size <= 0]
+    if unset:
+        out.append(
+            f"backend(s) {', '.join(unset)}: context_size is not set, so Ollama uses its own "
+            "default context (OLLAMA_CONTEXT_LENGTH, else often 4096 tokens) and silently "
+            "drops the start of longer prompts (agents' system prompts). Set "
+            "backends[].context_size, e.g. 16384 (more VRAM: see config.example.yaml)."
+        )
+    ignored = [b.name for b in ollama if b.context_size > 0 and not b.native_chat]
+    if ignored:
+        out.append(
+            f"backend(s) {', '.join(ignored)}: native_chat is false, so context_size and "
+            "keep_alive have no effect (Ollama's /v1 ignores them). Remove native_chat: false, "
+            "or set OLLAMA_CONTEXT_LENGTH on the Ollama side."
+        )
     if "gateway" in cfg.roles and not cfg.model:
         out.append("model is not set in config.yaml: requests keep the model the client "
                    "asks for. Set model: <name> to use one model for everyone.")

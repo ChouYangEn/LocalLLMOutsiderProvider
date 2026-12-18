@@ -79,6 +79,16 @@ def test_gateway_backends_map_types_and_keep_the_loopback_rule():
     assert len(skipped) == 2 and "far" in skipped[0] and "dock" in skipped[1]
 
 
+def test_gateway_backends_carry_ollama_context_and_keep_alive():
+    cfg = gw([{"name": "ol", "type": "ollama", "base_url": "http://127.0.0.1:11434",
+               "context_size": 16384, "keep_alive": "30m"}])
+    follow, _ = decryptor.gateway_backends(cfg)
+    assert follow == [{"kind": "ollama", "base_url": "http://127.0.0.1:11434",
+                       "num_ctx": 16384, "keep_alive": "30m"}]
+    got = parse_decryptor_config(default_config(FOLLOW_GATEWAY), follow)
+    assert (got.backends[0].num_ctx, got.backends[0].keep_alive) == (16384, "30m")
+
+
 def test_backends_gateway_needs_a_gateway_config():
     raw = default_config(FOLLOW_GATEWAY)
     with pytest.raises(ConfigError) as exc:

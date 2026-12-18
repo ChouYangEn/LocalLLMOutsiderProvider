@@ -234,13 +234,8 @@ def test_max_tokens_clamped_to_quota(make_api, fake_net):
     sent = []
     for fields in ({"max_tokens": 5000}, {}, {"max_tokens": 50}, {"max_completion_tokens": 500}):
         assert api.chat(**fields).status_code == 200
-        sent.append({k: fake_net.ollama.last.get(k) for k in ("max_tokens", "max_completion_tokens")})
-    assert sent == [
-        {"max_tokens": 100, "max_completion_tokens": None},
-        {"max_tokens": 100, "max_completion_tokens": None},
-        {"max_tokens": 50, "max_completion_tokens": None},
-        {"max_tokens": 100, "max_completion_tokens": 100},  # mirrored for Ollama
-    ]
+        sent.append(fake_net.ollama.last["options"]["num_predict"])  # Ollama /api/chat
+    assert sent == [100, 100, 50, 100]
 
 
 def test_invalid_max_tokens_rejected(api):
@@ -302,6 +297,14 @@ def test_upstream_model_404_is_helpful(api, fake_net):
 
 
 def test_upstream_400_passed_through(api, fake_net):
+    # Ollama's native /api/chat errors are {"error": "<text>"}: no code / param.
+    fake_net.ollama.fail = (400, {"error": "temperature too high"})
+    err = assert_openai_error(api.chat(temperature=9), 400)
+    assert err["message"] == "temperature too high"
+
+
+def test_upstream_400_passed_through_openai_shape(make_api, fake_net):
+    api = make_api(backends=[{**OLLAMA, "native_chat": False}, VLLM])
     fake_net.ollama.fail = (400, {"error": {"message": "temperature too high", "type": "x",
                                             "param": "temperature", "code": "invalid_value"}})
     err = assert_openai_error(api.chat(temperature=9), 400, "invalid_value")
@@ -350,7 +353,7 @@ def test_stream_relays_chunks_and_strips_usage_chunk(api, fake_net):
     assert all(c["choices"] for c in chunks)  # usage-only chunk removed
     assert all("usage" not in c for c in chunks)
     assert {c["model"] for c in chunks} == {"fast"}
-    assert fake_net.ollama.last["stream_options"] == {"include_usage": True}
+    assert fake_net.ollama.last["stream"] is True  # Ollama /api/chat (NDJSON)
 
     [row] = api.usage()
     assert (row["prompt_tokens"], row["completion_tokens"]) == (11, 2)
