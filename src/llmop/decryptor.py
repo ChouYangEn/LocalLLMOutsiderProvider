@@ -58,6 +58,11 @@ def gateway_backends(cfg: Any) -> tuple[list[dict], list[str]]:
         entry = {"kind": _kind(b.type), "base_url": url}
         if entry["kind"] == "openai" and b.api_key:
             entry["api_key"] = b.api_key
+        if entry["kind"] == "ollama":  # same context / keep_alive as the gateway's requests
+            if b.context_size > 0:
+                entry["num_ctx"] = int(b.context_size)
+            if b.keep_alive is not None:
+                entry["keep_alive"] = b.keep_alive
         if not any(e["kind"] == entry["kind"] and e["base_url"] == url for e in out):
             out.append(entry)
     return out, skipped
@@ -395,6 +400,7 @@ class DecryptorControl:
             self.out(f"  Fingerprint: {current.key_id}   ({terms.DECRYPTOR} key; users of "
                      "encrypted keys pin it)")
         key = (tuple(_pairs(wcfg.backends)), tuple(b.api_key for b in wcfg.backends),
+               tuple((b.num_ctx, b.keep_alive) for b in wcfg.backends),
                tuple(k.key_id for k in keys.ordered()), wcfg.max_concurrency,
                tuple(sorted(wcfg.expose_models)), wcfg.request_timeout,
                tuple(sorted(wcfg.pinned_clients)))

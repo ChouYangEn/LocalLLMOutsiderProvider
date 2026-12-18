@@ -27,7 +27,10 @@ backends:
     models: ["*"]                      # expose all models, or list e.g. ["qwen3.5:9b"]
     max_concurrency: 2                 # requests sent to this server at once (protect the GPU)
     timeout: 600                       # seconds without progress before giving up
-    context_size: 8192                 # Ollama only: num_ctx (default 4096 silently truncates!)
+    context_size: 8192                 # Ollama only: num_ctx sent with every chat request
+                                       # (Ollama's default, often 4096, silently truncates!).
+                                       # More = more VRAM, reserved per OLLAMA_NUM_PARALLEL slot.
+    # keep_alive: 30m                  # Ollama only: keep the model loaded this long after use
 
   # compose.host-ollama.yml: Ollama installed normally on Windows (outside Docker)
   # - name: ollama

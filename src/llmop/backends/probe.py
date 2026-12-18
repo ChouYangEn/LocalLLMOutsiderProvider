@@ -135,11 +135,14 @@ def check_model(model: object) -> str:
     return model.strip()
 
 
-async def load_model(btype: str, base_url: str, model: str, api_key: str = "") -> dict:
+async def load_model(btype: str, base_url: str, model: str, api_key: str = "", *,
+                     num_ctx: int = 0, keep_alive: str | int | None = None) -> dict:
     """Ask the LLM server to load ``model`` into memory now (instead of on the first
     request). Ollama: ``/api/generate`` with no prompt (Ollama's documented way to
-    load a model). LM Studio: a 1-token request, which its just-in-time loading turns
-    into a load. Returns ``{"model", "seconds"}``; raises ProbeError."""
+    load a model), with the ``num_ctx`` / ``keep_alive`` the gateway's chat requests use
+    (otherwise the first request would load it again with another context). LM Studio:
+    a 1-token request, which its just-in-time loading turns into a load. Returns
+    ``{"model", "seconds"}``; raises ProbeError."""
     import time
 
     btype, root, model = check_type(btype), normalize_url(base_url), check_model(model)
@@ -149,6 +152,10 @@ async def load_model(btype: str, base_url: str, model: str, api_key: str = "") -
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     if btype == "ollama":
         url, body = root + "/api/generate", {"model": model, "prompt": "", "stream": False}
+        if num_ctx > 0:
+            body["options"] = {"num_ctx": int(num_ctx)}
+        if keep_alive is not None:
+            body["keep_alive"] = keep_alive
     else:
         url, body = root + "/v1/chat/completions", {
             "model": model, "messages": [{"role": "user", "content": "ping"}],

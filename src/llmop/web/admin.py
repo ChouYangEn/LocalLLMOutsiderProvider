@@ -956,8 +956,10 @@ def build_admin_router(state: AppState) -> APIRouter:
         if b is None:
             raise AdminError(409, "no_backend", "No backend is configured.")
         try:
+            native = b.type == "ollama" and b.native_chat  # load it as chat requests will
             result = await probe.load_model(b.type, b.root_url, probe.check_model(data.get("model")),
-                                            b.api_key)
+                                            b.api_key, num_ctx=b.context_size if native else 0,
+                                            keep_alive=b.keep_alive if native else None)
         except probe.ProbeError as exc:
             raise AdminError(exc.status, "backend_error" if exc.status == 502 else
                              "invalid_field", str(exc)) from None

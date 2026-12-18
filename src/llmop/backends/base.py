@@ -341,9 +341,13 @@ class BackendAdapter:
         The caller must ``aclose()`` it. Raises :class:`BackendError` for connection
         problems and for upstream status >= 400 (the body is read and translated).
         """
+        return await self._post(ENDPOINT_PATHS[endpoint], body, model=model)
+
+    async def _post(self, path: str, body: dict, *, model: str = "") -> httpx.Response:
+        """POST JSON to ``path``; the open response (see :meth:`send`)."""
         request = self.client.build_request(
             "POST",
-            self.url(ENDPOINT_PATHS[endpoint]),
+            self.url(path),
             content=json.dumps(body, ensure_ascii=False).encode("utf-8"),
             headers={**self.headers(), "Content-Type": "application/json"},
             timeout=self.timeout,

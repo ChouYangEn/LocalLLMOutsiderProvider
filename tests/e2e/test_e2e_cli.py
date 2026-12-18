@@ -117,7 +117,7 @@ async def test_llmop_serve_subprocess_end_to_end(llmop_home, tmp_path, aiohttp_s
             data = await resp.json()
             assert resp.status == 200, data
         assert data["choices"][0]["message"]["content"] == DEFAULT_REPLY
-        assert backends["ollama"].paths == ["/v1/chat/completions", "/api/chat"]  # 節點一次、worker 一次
+        assert backends["ollama"].paths == ["/api/chat", "/api/chat"]  # 節點一次、worker 一次（都走 Ollama 原生 API）
 
         # 同一把 key 走明文 /v1：403。
         async with http.post(link + "/v1/chat/completions", headers={"Authorization": f"Bearer {api_key}"},

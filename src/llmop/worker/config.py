@@ -34,6 +34,10 @@ class BackendConfig:
     kind: str  # "ollama" 或 "openai"（LM Studio、vLLM）
     base_url: str  # 不含結尾斜線，例如 http://127.0.0.1:11434
     api_key: str = ""  # 只有 openai 類型使用；空字串表示不送 Authorization
+    # 只有 ollama 類型使用：每筆請求帶給 Ollama 的 options.num_ctx（0＝不帶，用 Ollama 自己的預設）
+    # 與 keep_alive（None＝不帶）。沿用閘道時來自 config.yaml 的 context_size／keep_alive。
+    num_ctx: int = 0
+    keep_alive: str | int | None = None
 
 
 @dataclass(frozen=True)
@@ -136,7 +140,7 @@ def _parse_backend(obj: object, index: int) -> BackendConfig:
     kind = obj.get("kind")
     if kind not in BACKEND_KINDS:
         raise ConfigError(f"{where}.kind 必須是 {' 或 '.join(BACKEND_KINDS)}")
-    allowed = {"kind", "base_url", "api_key"} if kind == "openai" else {"kind", "base_url"}
+    allowed = {"kind", "base_url", "api_key"} if kind == "openai" else {"kind", "base_url", "num_ctx", "keep_alive"}
     extra = obj.keys() - allowed
     if extra:
         raise ConfigError(f"{where} 有不認得的欄位：{', '.join(sorted(extra))}")
@@ -145,7 +149,14 @@ def _parse_backend(obj: object, index: int) -> BackendConfig:
     api_key = obj.get("api_key", "")
     if not isinstance(api_key, str):
         raise ConfigError(f"{where}.api_key 必須是字串")
-    return BackendConfig(kind=kind, base_url=check_backend_url(obj["base_url"]), api_key=api_key)
+    num_ctx = obj.get("num_ctx", 0)
+    if type(num_ctx) is not int or num_ctx < 0:
+        raise ConfigError(f"{where}.num_ctx 必須是 0 以上的整數（0＝用 Ollama 自己的預設）")
+    keep_alive = obj.get("keep_alive")
+    if keep_alive is not None and (isinstance(keep_alive, bool) or not isinstance(keep_alive, (int, str))):
+        raise ConfigError(f"{where}.keep_alive 必須是秒數或像 \"30m\" 的字串")
+    return BackendConfig(kind=kind, base_url=check_backend_url(obj["base_url"]), api_key=api_key,
+                         num_ctx=num_ctx, keep_alive=keep_alive)
 
 
 def _parse_pinned(value: object) -> frozenset[bytes]:

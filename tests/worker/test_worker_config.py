@@ -132,3 +132,16 @@ def test_run_refuses_to_start_with_bad_config(home, keystore, capsys, overrides,
 def test_run_without_config_fails_cleanly(home, capsys):
     assert cli.main(["run"]) == 1
     assert "llmop decryptor init" in capsys.readouterr().err
+
+
+def test_ollama_backend_num_ctx_and_keep_alive():
+    url = "http://127.0.0.1:11434"
+    got = parse_config(config(backends=[{"kind": "ollama", "base_url": url, "num_ctx": 16384,
+                                         "keep_alive": "30m"}])).backends[0]
+    assert (got.num_ctx, got.keep_alive) == (16384, "30m")
+    assert parse_config(config(backends=[{"kind": "ollama", "base_url": url}])).backends[0].num_ctx == 0
+    for bad in ({"num_ctx": -1}, {"num_ctx": "8192"}, {"keep_alive": True}, {"keep_alive": [1]}):
+        with pytest.raises(ConfigError):
+            parse_config(config(backends=[{"kind": "ollama", "base_url": url, **bad}]))
+    with pytest.raises(ConfigError, match="不認得的欄位"):  # openai 類型不收 num_ctx
+        parse_config(config(backends=[{"kind": "openai", "base_url": url, "num_ctx": 8192}]))

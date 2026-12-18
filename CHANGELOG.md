@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **Ollama 的 context 設定終於有作用（聊天改走 Ollama 原生 `/api/chat`）**：Ollama 的 OpenAI 相容 `/v1` 不吃 `options.num_ctx`
+  與 `keep_alive`，所以以前 `backends[].context_size` 沒有作用，每筆請求都用 Ollama 的預設 context（顯示卡 24 GB 以下多半 4096），
+  超過就**靜默砍掉開頭**（agent 的系統提示通常 4–5K tokens，看起來就是「問沒幾句就爆掉」）。現在閘道把 Ollama 的聊天請求翻成
+  `/api/chat`（串流、工具呼叫、思考內容、用量、錯誤都翻），用戶端看到的 OpenAI 相容 API 不變；Ollama 的思考內容照它 `/v1` 的
+  欄位名 `reasoning` 回。`context_size` 每筆帶成 `options.num_ctx`，新的 `keep_alive`（例如 `"30m"`、`-1`）帶成 `keep_alive`；
+  每筆的值一樣，Ollama 不會在請求之間重新載入模型，同一段開頭也能重用 KV cache。新設定：`backends[].keep_alive`、
+  `backends[].native_chat`（預設 `true`；`false`＝回到舊的 `/v1`）；`context_size`、`keep_alive` 寫錯型別時啟動就報錯。
+  範例設定（`llmop init` 用的）的 `context_size` 從 0 改成 16384，並說明顯示卡記憶體怎麼估。**已經在用的 `config.yaml` 不會自己改**：
+  Ollama 後端 `context_size` 是 0 時啟動會印警告，請自己填一個數字。
+- 用戶端不能再經由請求本文改 Ollama 的載入參數：`options` 只收取樣類（`temperature`、`top_p`、`top_k`、`seed`、`stop` 等），
+  `num_ctx`、`num_gpu`、`num_predict` 與 `keep_alive` 只有管理者能設（`config.yaml` 或 `extra_body`）；`num_predict` 一律等於套過額度的
+  `max_tokens`。以前走 `/v1` 時 Ollama 本來就不理這些欄位，所以實際行為沒有變少。
+- `/v1/models` 對 Ollama 報的 `context_length` 改成閘道送的 `context_size`（不超過模型訓練長度）；管理頁「載入模型」對 Ollama 用同一個
+  `num_ctx`／`keep_alive` 載入（以前第一筆請求會再載入一次）；內建解密端沿用閘道後端時也帶同樣的 `num_ctx`／`keep_alive`，
+  解密端自己的 `config.json` 的 Ollama 後端可寫 `num_ctx`、`keep_alive`。`/v1/completions` 與 `/v1/embeddings` 仍走 Ollama 的 `/v1`。
+
 - 文件：新增兩份交接文件，程式沒有改。`docs/INTEGRATION_GUIDE.md`（雙讀者：**管理者 runbook**——明文與加密各一條從零到上線的檢查清單、
   怎麼建 key、每位用戶端的交付順序與管道、故障對照、通道網址換了／換 key／監看／備份／升級；**整合者設計指南**——選介面、
   思考型模型的輸出上限與空白重試、明文 100 秒與逾時預設、沒有工具的來源不得假裝動作成功、`context_length`、`kind_hint` 與 HTTP 錯誤碼各該怎麼處理、

@@ -33,6 +33,10 @@ def make(cfg: BackendConfig, session: aiohttp.ClientSession, request_timeout: fl
 
     async def chat(body: dict, model: str, max_tokens: int) -> dict:
         payload = to_ollama(body, model, max_tokens)
+        if cfg.num_ctx > 0:  # Ollama 的預設 context 很小，超過會靜默砍掉開頭
+            payload["options"]["num_ctx"] = cfg.num_ctx
+        if cfg.keep_alive is not None:
+            payload["keep_alive"] = cfg.keep_alive
         data = await request_json(session, "POST", f"{base}/api/chat", timeout=request_timeout, payload=payload)
         return from_ollama(data, model)
 
