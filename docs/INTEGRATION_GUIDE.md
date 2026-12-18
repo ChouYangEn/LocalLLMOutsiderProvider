@@ -469,7 +469,9 @@ def ask(client, body, *, plain: bool, tokens_per_second: float):
 3. 每次啟動、或每隔一段時間重新讀一次 `/v1/models`（列模型不扣 token，但算進每分鐘請求數，不要每一輪對話都問）。
 
 後端是 Ollama 時要特別小心：它的預設 context 很小，超過會**靜默截掉前面的內容**，不會報錯。這是管理者那邊要設定的事
-（[README「一定要知道的限制」](../README.md#一定要知道的限制)）；整合者能做的是不要假設 context 很大。
+（`config.yaml` 後端的 `context_size`，見 [README「一定要知道的限制」](../README.md#一定要知道的限制)）；設了之後 `/v1/models`
+的 `context_length` 就是這個數字，整合者照它裁輸入即可。整合者能做的是不要假設 context 很大，並讓每一輪送出的開頭（系統提示、
+工具定義、之前的對話）一字不差，後端才能重用已經算過的部分。
 
 ## 2.5 錯誤分類對照
 

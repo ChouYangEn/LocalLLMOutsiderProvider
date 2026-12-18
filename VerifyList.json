@@ -47,5 +47,8 @@
    "status": "pass", "last_run": "2026-12-04", "last_result": "exit 0; llmop worker --help prints the renamed notice"},
   {"id": "selfcheck-signed-request", "what": "self-check sends a 1-token signed request for e2e profiles and reports a wrong signing-key binding; ready profile_exists message does not push forget; admin 22-char hint", "run": ["python", "-m", "pytest", "-q", "tests/sdk", "-k", "self_check or profile_exists or 22_char"],
    "cwd": ".", "env": {}, "expect": "exit 0", "needs": ["port"], "since": "2026-12-04",
-   "status": "pass", "last_run": "2026-12-04", "last_result": "13 passed (Windows 10, Python 3.11)"}
+   "status": "pass", "last_run": "2026-12-04", "last_result": "13 passed (Windows 10, Python 3.11)"},
+  {"id": "ollama-native-context", "what": "Ollama chat goes to native /api/chat with options.num_ctx = context_size and keep_alive; OpenAI shape kept (stream, tools, thinking, usage, errors); byte-stable prefix; clients cannot set load options; decryptor and load button use the same num_ctx", "run": ["python", "-m", "pytest", "-q", "tests/test_ollama_native.py", "tests/worker/test_worker_ollama.py", "tests/test_decryptor.py", "tests/test_node.py", "-k", "native or num_ctx or context or keep_alive or startup_warnings or load_button"],
+   "cwd": ".", "env": {}, "expect": "exit 0", "needs": [], "since": "2026-12-18",
+   "status": "pass", "last_run": "2026-12-18", "last_result": "Linux, Python 3.13 (fakes only; no real Ollama)"}
 ]}

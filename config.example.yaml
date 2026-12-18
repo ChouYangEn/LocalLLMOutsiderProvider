@@ -53,10 +53,25 @@ backends:
                                        # split the context over the parallel slots
                                        # (6 slots = 1/6 of the context each); lower both
                                        # numbers if long agent prompts fail.
+                                       # Ollama reserves a full context_size per
+                                       # parallel slot: for one agent use 1.
     timeout: 600                       # seconds without progress before giving up
-    # Ollama's default context is small and it SILENTLY drops the start of long prompts.
-    # For agents (~100K-token prompts) set OLLAMA_CONTEXT_LENGTH on the Ollama side.
-    context_size: 0
+    # Ollama only. Context window in tokens, sent with every chat request (Ollama's
+    # native /api/chat). 0 = Ollama decides (OLLAMA_CONTEXT_LENGTH, else its default:
+    # 4096 on GPUs under 24 GB) and it SILENTLY drops the start of longer prompts -
+    # an agent's fixed prompt alone is often 4-5K tokens.
+    # VRAM: the KV cache grows linearly with this number AND is reserved once per
+    # Ollama parallel slot (OLLAMA_NUM_PARALLEL). A ~9B model at Q4 (~6 GB of weights)
+    # with one slot: 16384 needs roughly 1-3 GB more, 32768 twice that (depends on the
+    # model; OLLAMA_FLASH_ATTENTION=1 + OLLAMA_KV_CACHE_TYPE=q8_0 halve it).
+    # 8 GB GPU: 8192. 12-16 GB: 16384-32768. Check with "ollama ps" (CONTEXT column,
+    # and 100% GPU - a CPU share means it no longer fits and gets slow).
+    context_size: 16384
+    # Ollama only. How long the model stays loaded after the last request: "30m", "2h",
+    # seconds, -1 = always, 0 = unload at once. Empty = Ollama's default (5 minutes).
+    keep_alive: ""
+    # native_chat: false   # Ollama only: chat through Ollama's /v1 as before 0.4.0a5
+    #                      # (then context_size and keep_alive have no effect)
   # - name: vllm
   #   type: vllm
   #   base_url: http://127.0.0.1:8000

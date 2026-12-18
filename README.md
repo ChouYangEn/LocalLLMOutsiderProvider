@@ -255,8 +255,12 @@ API 連結換了會回 `link_changed`（「API 連結已更換，請向服務提
 ## 一定要知道的限制
 
 - **非串流請求超過約 100 秒會被 Cloudflare 回 524。** 加密模式自動改用輪詢；直連的長回答請開 `server.public_stream` 或縮短 `max_tokens`。
-- **Ollama 預設 context 很小**，超過會靜默截斷前面的內容：agent 用途（約 10 萬 tokens）要在 Ollama 那邊把
-  `OLLAMA_CONTEXT_LENGTH` 設大，並確認模型與顯示卡記憶體撐得住。LM Studio 回「Context size has been exceeded」時，閘道轉成 400 `context_length_exceeded`。
+- **Ollama 預設 context 很小**（顯示卡 24 GB 以下多半是 4096），超過會靜默截斷前面的內容（通常是 agent 的系統提示）。
+  在 `config.yaml` 的 Ollama 後端設 `context_size`（例如 16384；新的 `llmop init` 預設就是它），閘道每筆聊天請求都會帶給 Ollama
+  （0.4.0a5 起聊天改走 Ollama 原生的 `/api/chat`，因為 Ollama 的 `/v1` 不吃這個設定）。數字越大越吃顯示卡記憶體，而且 Ollama
+  每個平行處理名額（`OLLAMA_NUM_PARALLEL`）各佔一份；設好後用 `ollama ps` 看 CONTEXT 欄與「100% GPU」。`keep_alive` 決定模型閒置多久後
+  卸載。`/v1/completions` 與 `/v1/embeddings` 仍走 Ollama 的 `/v1`，只吃 `OLLAMA_CONTEXT_LENGTH`。
+  LM Studio 回「Context size has been exceeded」時，閘道轉成 400 `context_length_exceeded`。
 - **加密模式不做真串流**（代理送一個完整的 chunk）。
 - **不要把 LLM 伺服器（11434、1234，或你的 LM Studio 埠號）或本機入口（8781）對外。** 只用 llmop 自己的通道。
 - **`image_url` 沒有過濾（排在 v0.3 之後處理）。** 閘道原樣轉送訊息裡的 `image_url`；如果你的後端（例如 vLLM、部分 LM Studio

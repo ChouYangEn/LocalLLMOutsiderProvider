@@ -42,6 +42,15 @@ tunnel: {enabled: false, mode: quick}
 設計與取捨：[design/20261204-decryptor-config-and-ui.md](design/20261204-decryptor-config-and-ui.md)。
 `/v1/models` 對 LM Studio 帶目前載入的 `context_length`（`backends/lmstudio.py`）。
 
+**Ollama 聊天走原生 `/api/chat`（Unreleased，預計 0.4.0a5）**：Ollama 的 `/v1` 不吃 `options.num_ctx` 與 `keep_alive`，以前
+`backends[].context_size` 等於沒作用，每筆都用 Ollama 的預設 context（顯示卡 24 GB 以下多半 4096）而且靜默砍掉開頭——
+agent「問沒幾句就爆」就是這個。現在 `OllamaAdapter.send` 把聊天翻成 `/api/chat`（`backends/ollama_native.py`，含串流、工具呼叫、
+思考、用量、錯誤），對外的 OpenAI 相容 API 不變；`context_size` → `options.num_ctx`、`keep_alive` → `keep_alive`，每筆一樣，
+Ollama 不會在請求之間重新載入模型，也能重用同一段開頭的 KV cache。用戶端只能設取樣類的 `options`（`CLIENT_OPTIONS`），
+`num_ctx`、`num_gpu` 等載入參數與 `keep_alive` 只有管理者能設（`config.yaml` 或 `extra_body`）。`native_chat: false` 回到舊的 `/v1`。
+`/v1/models` 的 `context_length` 改報閘道送的 `context_size`（不超過模型訓練長度）。管理頁「載入模型」與內建解密端（沿用閘道時）
+用同一個 `num_ctx`／`keep_alive`。`/v1/completions`、`/v1/embeddings` 仍走 `/v1`。真機待測見 [HumanTestList.md](../HumanTestList.md)。
+
 **未在 CI 驗證的**：真正的 cloudflared 與 LM Studio（業主手動驗過）；真的模型、真的通道上的端對端流程。
 Docker：CI 的 `docker` job 會驗證 compose 檔、建映像並做冒煙測試（`--version`、預設密碼時 `serve` 拒絕啟動），但沒有在容器裡真的跑過服務；建映像時要從 GitHub 下載 cloudflared，偶爾因對方 502 失敗，重跑即可。
 
@@ -226,7 +235,8 @@ docs/secure/     加密模式的文件（README、DEPLOY、PROTOCOL、SECURITY�
 
 - quick tunnel 的網址在 cloudflared 重啟時會變；帳號網站的網址變了要另外通知使用者。要固定請用 named tunnel。
 - 公開 `/v1` 預設不串流；非串流超過約 100 秒會被 Cloudflare 回 524。
-- Ollama 預設 context 很小且會靜默截斷；請設 `OLLAMA_CONTEXT_LENGTH`。
+- Ollama 預設 context 很小且會靜默截斷；請設後端的 `context_size`（0.4.0a5 起聊天走原生 `/api/chat` 才吃得到，見下面「目前狀態」）
+  或 Ollama 的 `OLLAMA_CONTEXT_LENGTH`。
 - 用量是事後記帳，並發時單一帳號可能超出一點（有上界）。
 - 同一台電腦上的其他程式也算「本機」：可以免 key 使用本機 `/v1`。
 
